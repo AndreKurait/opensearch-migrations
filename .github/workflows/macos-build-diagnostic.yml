@@ -1,0 +1,153 @@
+name: Diagnose macOS full build
+on: [workflow_dispatch]
+permissions: {contents: read, actions: read}
+env:
+  CI_DEPENDENCY_STRICT_READ: '1'
+  CI_DEPENDENCY_TEST_SOURCE: ${{ github.workspace }}
+jobs:
+  baseline:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {ref: '4590d39ac206f3cdfcc87ac0d76c9d709ae24296', persist-credentials: false}
+      - uses: ./.github/actions/setup-env
+        with: {gradle-cache-enabled: 'false', dependency-proxy-enabled: 'false'}
+      - name: Run normal macOS build with bounded capture
+        run: |
+          cat > "$RUNNER_TEMP/run_capture.py" <<'PY'
+          import os, signal, subprocess, sys
+          log_path = os.path.join(os.environ['RUNNER_TEMP'], os.environ['LOG_NAME'])
+          with open(log_path, 'wb') as log:
+              process = subprocess.Popen(sys.argv[1:], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+              try:
+                  rc = process.wait(timeout=2100)
+              except subprocess.TimeoutExpired:
+                  os.killpg(process.pid, signal.SIGTERM)
+                  try:
+                      process.wait(timeout=20)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(process.pid, signal.SIGKILL)
+                      process.wait()
+                  rc = 124
+          with open(log_path, errors='replace') as log:
+              sys.stdout.write(log.read())
+          sys.exit(rc)
+          PY
+          LOG_NAME=baseline.log python3 "$RUNNER_TEMP/run_capture.py" ./gradlew build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: {name: baseline-log, path: '${{ runner.temp }}/baseline.log', retention-days: 7}
+  guarded-current:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {ref: '4590d39ac206f3cdfcc87ac0d76c9d709ae24296', persist-credentials: false}
+      - uses: ./.github/actions/setup-env
+        with: {gradle-cache-enabled: 'false', dependency-proxy-enabled: 'true'}
+      - name: Run current guarded build with bounded capture
+        run: |
+          cat > "$RUNNER_TEMP/run_capture.py" <<'PY'
+          import os, signal, subprocess, sys
+          log_path = os.path.join(os.environ['RUNNER_TEMP'], os.environ['LOG_NAME'])
+          with open(log_path, 'wb') as log:
+              process = subprocess.Popen(sys.argv[1:], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+              try:
+                  rc = process.wait(timeout=2100)
+              except subprocess.TimeoutExpired:
+                  os.killpg(process.pid, signal.SIGTERM)
+                  try:
+                      process.wait(timeout=20)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(process.pid, signal.SIGKILL)
+                      process.wait()
+                  rc = 124
+          with open(log_path, errors='replace') as log:
+              sys.stdout.write(log.read())
+          sys.exit(rc)
+          PY
+          LOG_NAME=guarded-current.log python3 "$RUNNER_TEMP/run_capture.py" /usr/bin/python3 .github/ci/network/darwin_guard.py build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: {name: guarded-current-log, path: '${{ runner.temp }}/guarded-current.log', retention-days: 7}
+  guarded-2g-agent:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {ref: '4590d39ac206f3cdfcc87ac0d76c9d709ae24296', persist-credentials: false}
+      - uses: ./.github/actions/setup-env
+        with: {gradle-cache-enabled: 'false', dependency-proxy-enabled: 'true'}
+      - name: Run guarded build with 2 GB heap and instrumentation agent
+        run: |
+          cat > "$RUNNER_TEMP/run_capture.py" <<'PY'
+          import os, signal, subprocess, sys
+          log_path = os.path.join(os.environ['RUNNER_TEMP'], os.environ['LOG_NAME'])
+          with open(log_path, 'wb') as log:
+              process = subprocess.Popen(sys.argv[1:], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+              try:
+                  rc = process.wait(timeout=2100)
+              except subprocess.TimeoutExpired:
+                  os.killpg(process.pid, signal.SIGTERM)
+                  try:
+                      process.wait(timeout=20)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(process.pid, signal.SIGKILL)
+                      process.wait()
+                  rc = 124
+          with open(log_path, errors='replace') as log:
+              sys.stdout.write(log.read())
+          sys.exit(rc)
+          PY
+          cp .github/ci/network/darwin_guard.py "$RUNNER_TEMP/guard-2g-agent.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path(__import__('os').environ['RUNNER_TEMP']) / 'guard-2g-agent.py'
+          s = p.read_text().replace('-Xms64m -Xmx1024m', '-Xms64m -Xmx2048m')
+          s = s.replace(' -Dorg.gradle.internal.instrumentation.agent=false', '')
+          p.write_text(s)
+          PY
+          LOG_NAME=guarded-2g-agent.log python3 "$RUNNER_TEMP/run_capture.py" /usr/bin/python3 "$RUNNER_TEMP/guard-2g-agent.py" build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: {name: guarded-2g-agent-log, path: '${{ runner.temp }}/guarded-2g-agent.log', retention-days: 7}
+  guarded-2g-noagent:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {ref: '4590d39ac206f3cdfcc87ac0d76c9d709ae24296', persist-credentials: false}
+      - uses: ./.github/actions/setup-env
+        with: {gradle-cache-enabled: 'false', dependency-proxy-enabled: 'true'}
+      - name: Run guarded build with 2 GB heap and no instrumentation agent
+        run: |
+          cat > "$RUNNER_TEMP/run_capture.py" <<'PY'
+          import os, signal, subprocess, sys
+          log_path = os.path.join(os.environ['RUNNER_TEMP'], os.environ['LOG_NAME'])
+          with open(log_path, 'wb') as log:
+              process = subprocess.Popen(sys.argv[1:], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+              try:
+                  rc = process.wait(timeout=2100)
+              except subprocess.TimeoutExpired:
+                  os.killpg(process.pid, signal.SIGTERM)
+                  try:
+                      process.wait(timeout=20)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(process.pid, signal.SIGKILL)
+                      process.wait()
+                  rc = 124
+          with open(log_path, errors='replace') as log:
+              sys.stdout.write(log.read())
+          sys.exit(rc)
+          PY
+          cp .github/ci/network/darwin_guard.py "$RUNNER_TEMP/guard-2g-noagent.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path(__import__('os').environ['RUNNER_TEMP']) / 'guard-2g-noagent.py'
+          p.write_text(p.read_text().replace('-Xms64m -Xmx1024m', '-Xms64m -Xmx2048m'))
+          PY
+          LOG_NAME=guarded-2g-noagent.log python3 "$RUNNER_TEMP/run_capture.py" /usr/bin/python3 "$RUNNER_TEMP/guard-2g-noagent.py" build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: {name: guarded-2g-noagent-log, path: '${{ runner.temp }}/guarded-2g-noagent.log', retention-days: 7}
