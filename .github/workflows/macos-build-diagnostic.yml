@@ -1,5 +1,9 @@
 name: Diagnose macOS full build
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/diagnose-macos-build]
+    paths: [.github/workflows/macos-build-diagnostic.yml]
 permissions: {contents: read, actions: read}
 env:
   CI_DEPENDENCY_STRICT_READ: '1'
