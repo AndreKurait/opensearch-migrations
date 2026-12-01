@@ -100,7 +100,8 @@ class LiveTests(unittest.TestCase):
                   dict(id=13, head_sha=SHA, external_id=live.identity(12, 1, 'cfn-create'),
                        app={'slug': 'github-actions'}, status='completed'),
                   dict(id=14, head_sha=SHA, external_id=live.identity(12, 1, 'cdc-k6'),
-                       app={'slug': 'github-actions'}, status='in_progress', output=live.fields(live.initial('cdc-k6')))]
+                       app={'slug': 'github-actions'}, status='in_progress',
+                       output=live.fields(live.initial('cdc-k6')))]
         calls = []
 
         def request(method, endpoint, body=None):
