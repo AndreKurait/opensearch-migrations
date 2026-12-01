@@ -1,4 +1,5 @@
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,27 @@ import yaml
 CLUSTER_WORKFLOWS = Path(__file__).resolve().parents[1].joinpath(
     "testWorkflows/clusterWorkflows.yaml"
 )
+
+
+def test_default_search_sources_have_a_supported_backfill_pair():
+    root = Path(__file__).resolve().parents[4]
+
+    def load(name, file):
+        spec = importlib.util.spec_from_file_location(name, file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    versions = load("cluster_versions", root / "migrationConsole/lib/integ_test/integ_test/cluster_version.py")
+    matrix = load("local_matrix", root / ".github/scripts/local-integ-matrix.py")
+    for source, (target, _) in matrix.SOURCES.items():
+        if source.startswith("SOLR"):
+            continue
+        assert any(
+            versions.is_incoming_version_supported(allowed_source, versions.ClusterVersion(source)) and
+            versions.is_incoming_version_supported(allowed_target, versions.ClusterVersion(target))
+            for allowed_source, allowed_target in versions.RFS_MIGRATION_COMBINATIONS
+        ), f"The default {source} -> {target} row would skip every backfill test"
 
 
 def test_starved_opensearch_2_19_reuses_single_node_template():
