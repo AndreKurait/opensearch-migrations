@@ -212,7 +212,9 @@ jobs:
           RELEASE_REF: ${{ inputs.release-ref }}
           OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
 
-      - name: Publish BuildKit registry layers
+      - name: Publish optional BuildKit registry layers
+        # Export is an optimization; migration tests must still run if cache storage is unavailable.
+        continue-on-error: true
         if: >-
           !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
           contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && inputs.save-registry-cache && !inputs.release-ref
