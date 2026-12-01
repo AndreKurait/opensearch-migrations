@@ -31,6 +31,25 @@ class DarwinGuard(unittest.TestCase):
                 },
             )
 
+    def test_runner_service_urls_are_read_from_the_hosted_runner_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'actions-runner'
+            cached = root / 'cached'
+            cached.mkdir(parents=True)
+            (cached / '.runner').write_text(json.dumps({
+                'ServerUrlV2': 'https://broker.actions.githubusercontent.com/',
+            }))
+            self.assertEqual(
+                darwin_guard.runner_service_hosts(root),
+                {'broker.actions.githubusercontent.com:443'},
+            )
+
+    def test_runner_roots_cover_hosted_workspace_layouts(self):
+        with patch.dict(os.environ, {'RUNNER_WORKSPACE': '/Users/runner/work/repo/repo'}):
+            self.assertIn(Path('/Users/runner/actions-runner'), darwin_guard.runner_roots())
+        with patch.dict(os.environ, {'RUNNER_WORKSPACE': '/Users/runner/work/repo'}):
+            self.assertIn(Path('/Users/runner/actions-runner'), darwin_guard.runner_roots())
+
     def test_runner_service_urls_reject_non_https_and_untrusted_hosts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

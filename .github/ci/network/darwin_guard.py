@@ -57,24 +57,36 @@ def addresses(host):
 
 def runner_service_hosts(runner_root):
     hosts = set()
-    for name in ('.runner', '.runner_migrated'):
-        try:
-            settings = json.loads((runner_root / name).read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(settings, dict):
-            continue
-        for key, value in settings.items():
-            if key.lower() not in ('serverurl', 'serverurlv2'):
-                continue
+    for directory in (runner_root, runner_root / 'cached'):
+        for name in ('.runner', '.runner_migrated'):
             try:
-                url = urllib.parse.urlsplit(value)
-                host = url.hostname or ''
-            except (AttributeError, TypeError, ValueError):
+                settings = json.loads((directory / name).read_text())
+            except (OSError, ValueError):
                 continue
-            if url.scheme == 'https' and host.endswith(('.actions.githubusercontent.com', '.githubapp.com')):
-                hosts.add(host + ':443')
+            if not isinstance(settings, dict):
+                continue
+            for key, value in settings.items():
+                if key.lower() not in ('serverurl', 'serverurlv2'):
+                    continue
+                try:
+                    url = urllib.parse.urlsplit(value)
+                    host = url.hostname or ''
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if url.scheme == 'https' and host.endswith(('.actions.githubusercontent.com', '.githubapp.com')):
+                    hosts.add(host + ':443')
     return hosts
+
+
+def runner_roots():
+    roots = {Path.home() / 'actions-runner'}
+    workspace = os.environ.get('RUNNER_WORKSPACE', '')
+    if workspace:
+        path = Path(workspace)
+        roots.add(path.parent.parent / 'actions-runner')
+        if len(path.parents) > 2:
+            roots.add(path.parents[2] / 'actions-runner')
+    return roots
 
 
 def configured_hosts():
@@ -102,9 +114,7 @@ def configured_hosts():
         host = url.hostname or ''
         if url.scheme == 'https' and host.endswith(('.actions.githubusercontent.com', '.githubapp.com')):
             hosts.add(host + ':443')
-    workspace = os.environ.get('RUNNER_WORKSPACE', '')
-    if workspace:
-        runner_root = Path(workspace).parent.parent / 'actions-runner'
+    for runner_root in runner_roots():
         hosts.update(runner_service_hosts(runner_root))
     for host in [
         'codeload.github.com',
