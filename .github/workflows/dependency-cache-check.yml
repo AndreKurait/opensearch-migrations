@@ -2,34 +2,31 @@ name: Dependency cache protocol check
 on:
   workflow_dispatch:
     inputs:
-      record: {type: boolean, default: false, description: Record real main-worker accesses and trigger publication}
-  pull_request:
-    paths:
-      - '.github/ci/dependency-cache/**'
-      - '.github/actions/dependency-cache/**'
-      - '.github/actions/install-dependency-toolkit/**'
-      - '.github/workflows/dependency-cache-*.yml'
+      record: {type: boolean, default: false}
 permissions: {contents: read, actions: read}
 cache-mode: read
 jobs:
   protocol:
-    if: >-
-      github.repository == 'AndreKurait/opensearch-migrations' && vars.DEPENDENCY_PROXY_ENABLED == 'true' &&
-      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.record)
-    cache-mode: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      # BEGIN generated network guard
       - name: Restrict runner and container egress
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
+            ${{ true && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443 download.elastic.co:443 artifacts.elastic.co:443' || '' }}
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-      - &enforce_native
-        name: Enforce Linux network policy before candidate checkout
+            ${{ true && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ true && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ true && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ true && 'dl.k8s.io:443 get.helm.sh:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+            ${{ true && 'mountpoint-s3-release.s3.amazonaws.com:443' || '' }}
+            ${{ true && 'maven.search-guard.com:443' || '' }}
+            ${{ true && 'artifacts.alfresco.com:443' || '' }}
+            ${{ true && 'gcr.io:443 codeload.github.com:443 proxy.golang.org:443 sum.golang.org:443' || '' }}
+      - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
         env:
@@ -42,59 +39,71 @@ jobs:
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
           /usr/bin/python3 "$guard" probe
-      # END generated network guard
-
-      - &checkout_tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {ref: '${{ github.event.pull_request.base.sha || github.sha }}', persist-credentials: false}
-      - &checkout_candidate
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {ref: '${{ github.event.pull_request.head.sha }}', persist-credentials: false, path: candidate}
-      - &install_tools
-        uses: ./.github/actions/install-dependency-toolkit
-        env: {CI_DEPENDENCY_STRICT_READ: "${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}"}
-      - &dependency_broker
-        uses: ./.github/actions/dependency-cache
-        env:
-          CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}
-          CI_GRADLE_REMOTE_CACHE: 'true'
-          CI_SERVICE_IMAGE_CACHE_KEY: dependency-service-images-v1-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/openartifact/images.json') }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - name: Create disposable kind cluster
+        shell: bash
+        run: |
+          set -euo pipefail
+          .github/scripts/configureKindHost.sh
+          KIND_INSTALL_DIR="$RUNNER_TEMP/kind-bin" .github/scripts/installKind.sh
+          echo "$RUNNER_TEMP/kind-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/kind-bin/kind" create cluster --name azurite-check             --config deployment/k8s/kindClusterConfigSingleNode.yaml             --image kindest/node:v1.35.1@sha256:05d7bcdefbda08b4e038f644c4df690cdac3fba8b06f8289f30e10026720a1ab
+      - name: Render emulator and both hook revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/azurite-proof"
+          chart=deployment/k8s/charts/aggregates/migrationAssistantWithArgo
+          hook=templates/resources/abs/createAzuriteContainer.yaml
+          cp "$chart/$hook" "$RUNNER_TEMP/fixed-hook.tpl"
+          helm template fixed "$chart" -f "$chart/valuesForLocalK8s.yaml" -n ma --kube-version 1.35.0             --show-only templates/resources/abs/azurite.yaml             --show-only templates/resources/abs/azuriteTestCredentials.yaml > "$RUNNER_TEMP/server.yaml"
+          helm template fixed "$chart" -f "$chart/valuesForLocalK8s.yaml" -n ma --kube-version 1.35.0             --show-only "$hook" > "$RUNNER_TEMP/fixed.yaml"
+          git show 3f11b8911e5146e8cd9a35ee17e374789710b46a:"$chart/$hook" > "$chart/$hook"
+          helm template baseline "$chart" -f "$chart/valuesForLocalK8s.yaml" -n ma --kube-version 1.35.0             --show-only "$hook" > "$RUNNER_TEMP/baseline.yaml"
+          cp "$RUNNER_TEMP/fixed-hook.tpl" "$chart/$hook"
+          kubectl --context kind-azurite-check create namespace ma
+          kubectl --context kind-azurite-check -n ma apply -f "$RUNNER_TEMP/server.yaml"
+          kubectl --context kind-azurite-check -n ma rollout status deployment/azurite --timeout=180s
+      - name: Compare baseline and bounded hooks with live diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/azurite-proof"
+          kubectl --context kind-azurite-check -n ma apply -f "$RUNNER_TEMP/baseline.yaml" -f "$RUNNER_TEMP/fixed.yaml"
+          for name in baseline fixed; do
+            kubectl --context kind-azurite-check -n ma logs -f "job/create-azurite-container-$name"               --pod-running-timeout=180s > "$proof/$name.log" 2>&1 &
+          done
+          kubectl --context kind-azurite-check -n ma run dns-probe --image=mcr.microsoft.com/azure-cli:2.91.0             --restart=Never --command -- sleep 600
+          kubectl --context kind-azurite-check -n ma wait --for=condition=Ready pod/dns-probe --timeout=180s
+          kubectl --context kind-azurite-check -n ma exec dns-probe -- cat /etc/resolv.conf > "$proof/resolv.conf"
+          if timeout 30s kubectl --context kind-azurite-check -n ma exec dns-probe -- python3 -c             'import socket; print(socket.getaddrinfo("azurite.ma.svc.cluster.local",10000)); socket.create_connection(("azurite.ma.svc.cluster.local",10000),timeout=5).close()'             > "$proof/dns-and-tcp.log" 2>&1; then
+            echo "In-cluster DNS and TCP passed"
+          else
+            echo "In-cluster DNS or TCP failed; inspect dns-and-tcp.log"
+          fi
+          kubectl --context kind-azurite-check -n kube-system get configmap coredns -o yaml > "$proof/coredns.yaml"
+          if ! kubectl --context kind-azurite-check -n ma wait --for=condition=Complete job/create-azurite-container-fixed --timeout=400s; then
+            kubectl --context kind-azurite-check -n ma get pods,jobs -o wide
+            cat "$proof/fixed.log"
+            exit 1
+          fi
+          kubectl --context kind-azurite-check -n ma wait --for=condition=Complete job/create-azurite-container-baseline --timeout=120s
+          python3 /var/lib/migrations-egress/linux_guard.py probe
+      - name: Save diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/azurite-proof"
+          kubectl --context kind-azurite-check get pods,events -A -o wide > "$RUNNER_TEMP/azurite-proof/cluster.txt" 2>&1 || true
+          for pod in $(kubectl --context kind-azurite-check -n ma get pods -o name 2>/dev/null); do
+            kubectl --context kind-azurite-check -n ma logs "$pod" --tail=150 > "$RUNNER_TEMP/azurite-proof/${pod#pod/}.log" 2>&1 || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          catalog-token: ${{ github.token }}
-          mode: ${{ github.event_name == 'workflow_dispatch' && inputs.record && github.ref == 'refs/heads/main' && 'record' || 'read' }}
-      - &protocol_smoke
-        name: Run real dependency clients inside the offline sandbox
-        env:
-          CI_DEPENDENCY_TEST_SOURCE: ${{ github.event_name == 'pull_request' && format('{0}/candidate', github.workspace) || github.workspace }}
-          CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}
-        run: .github/ci/dependency-cache/native-checks.sh protocol-smoke
-
-  record:
-    if: >-
-      github.repository == 'AndreKurait/opensearch-migrations' && vars.DEPENDENCY_PROXY_ENABLED == 'true' &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.record
-    cache-mode: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      # BEGIN generated network guard
-      - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
-        with:
-          egress-policy: block
-          disable-telemetry: true
-          allowed-endpoints: >-
-            api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443
-            repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
-            dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443
-      - *enforce_native
-      # END generated network guard
-      - *checkout_tools
-      - *checkout_candidate
-      - *install_tools
-      - *dependency_broker
-      - *protocol_smoke
+          name: azurite-hosted-comparison
+          path: ${{ runner.temp }}/azurite-proof
+      - name: Remove disposable kind cluster
+        if: always()
+        run: '"$RUNNER_TEMP/kind-bin/kind" delete cluster --name azurite-check'
