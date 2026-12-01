@@ -16,7 +16,9 @@ def main():
     identifier = check['id']
     try:
         api('PATCH', f'check-runs/{identifier}', dict(status='completed', conclusion='neutral'))
-        reopened = api('PATCH', f'check-runs/{identifier}', dict(status='in_progress'))
+        reopened = api('PATCH', f'check-runs/{identifier}',
+                       dict(status='in_progress', conclusion=None, completed_at=None))
+        print(f'Reopened check: status={reopened["status"]}, conclusion={reopened.get("conclusion")}')
         if reopened['status'] != 'in_progress':
             raise ValueError('GitHub did not reopen the completed check')
         response = api('POST', 'graphql', dict(
