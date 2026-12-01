@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           cd .migrations-public-dependency-cache-v1/blobs
-          printf '%s  %s\n' \
+          printf '%s\n' \
             '5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543  object-5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543' \
             'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  object-aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d' \
             'b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325  object-b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325' \
