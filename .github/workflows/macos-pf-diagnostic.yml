@@ -40,9 +40,23 @@ jobs:
               if host:
                   service_hosts.add(host)
 
-          runner_root = Path(os.environ['RUNNER_WORKSPACE']).parents[2] / 'actions-runner'
+          print('HOME:', Path.home())
+          print('RUNNER_WORKSPACE:', os.environ.get('RUNNER_WORKSPACE', ''))
+          runner_files = set()
+          for base in (Path.home(), Path('/Users/runner'), Path('/opt')):
+              if not base.exists():
+                  continue
+              for root, directories, files in os.walk(str(base)):
+                  depth = len(Path(root).relative_to(base).parts)
+                  if depth >= 4:
+                      directories[:] = []
+                      continue
+                  for name in files:
+                      if name.startswith('.runner'):
+                          runner_files.add(Path(root) / name)
+          print('runner_files:', sorted(map(str, runner_files)))
           settings = {}
-          for file in runner_root.glob('.runner*'):
+          for file in sorted(runner_files):
               try:
                   data = json.loads(file.read_text())
               except (OSError, ValueError):
@@ -56,7 +70,7 @@ jobs:
                   elif key.lower() == 'usev2flow':
                       settings[key] = value
 
-          for file in (runner_root / '_diag').glob('Runner_*.log'):
+          for file in Path.home().glob('actions-runner/_diag/Runner_*.log'):
               try:
                   text = file.read_text(errors='replace')
               except OSError:
@@ -77,6 +91,7 @@ jobs:
                   key: (urllib.parse.urlsplit(str(value)).hostname if key.lower().startswith('serverurl') else value)
                   for key, value in settings.items()
               },
+              'runner_files': sorted(map(str, runner_files)),
               'runner_service_hosts': sorted(service_hosts),
               'hosts': sorted(hosts),
           }
