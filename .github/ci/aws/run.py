@@ -336,10 +336,9 @@ class Worker:
                     '--enforce-tags-on-create-for-tests',
                 ]
             )
-            if self.source_build:
-                values = self.temp / 'nodepools.json'
-                values.write_text(json.dumps({'workloadsNodePool': nodepool(self.suite == 'cdc-aoss')}))
-                args.extend(['--helm-values', values])
+            values = self.temp / 'nodepools.json'
+            values.write_text(json.dumps({'workloadsNodePool': nodepool(self.suite == 'cdc-aoss')}))
+            args.extend(['--helm-values', values])
             if any(test.startswith('008') for test in self.tests.split(',')):
                 if not self.source_build:
                     raise ValueError('The k6 runner is only published by source builds')

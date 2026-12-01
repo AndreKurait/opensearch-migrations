@@ -10,7 +10,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from run import Worker, command, phase, release_bootstrap
-from suites import PRESETS, SNAPSHOT_BUCKET, byos_snapshot, fixture_uri
+from suites import PRESETS, SNAPSHOT_BUCKET, byos_snapshot, fixture_uri, nodepool
 from verification import junit
 
 
@@ -118,6 +118,25 @@ class TestCloudWorker(unittest.TestCase):
             legacy.assert_not_called()
             self.assertEqual(execute.call_args.args[:2], ('bash', worker.bootstrap_script))
             self.assertEqual(execute.call_args.kwargs['env']['ECR_MIRROR_PREFIX'], f'migration-ecr-{stage}-mirrors')
+
+    def test_cdc_bootstrap_applies_node_constraints_to_source_and_release_charts(self):
+        for suite in ('cdc', 'cdc-aoss'):
+            for release in ('', '3.4.2'):
+                with self.subTest(suite=suite, release=release), \
+                        patch.dict(os.environ, CI_RELEASE_VERSION=release, PATH='/bin'):
+                    worker = Worker(suite, self.temp)
+                    worker.bootstrap_script = self.temp / 'bootstrap.sh'
+                    exports = f'export MIGRATIONS_EKS_CLUSTER_NAME={worker.cluster}'
+                    with patch('run.release_bootstrap', return_value=worker.bootstrap_script), \
+                            patch('run.command') as execute, \
+                            patch.object(worker, 'outputs', return_value={'MigrationsExportString': exports}):
+                        worker.bootstrap()
+                    args = execute.call_args.args
+                    values = Path(args[args.index('--helm-values') + 1])
+                    self.assertEqual(
+                        json.loads(values.read_text()),
+                        {'workloadsNodePool': nodepool(suite == 'cdc-aoss')},
+                    )
 
     def test_new_release_bootstrap_supports_the_native_prefix_and_rejects_invalid_names(self):
         repo = Path(__file__).resolve().parents[3]
