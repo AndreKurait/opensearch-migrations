@@ -418,6 +418,10 @@
       "purposes": ["github"],
       "nativePrivileges": false
     },
+    "aws-reporting-probe.yml/probe": {
+      "purposes": ["github"],
+      "nativePrivileges": false
+    },
     "aws-integration.yml/select": {
       "purposes": [
         "github"

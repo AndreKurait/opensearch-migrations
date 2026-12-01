@@ -138,6 +138,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.plan.outputs.sha }}
           MATRIX: ${{ steps.plan.outputs.matrix }}
+          PARALLEL: ${{ steps.plan.outputs.live_parallel }}
         run: python3 .github/ci/controller/live.py
   test:
     needs: select

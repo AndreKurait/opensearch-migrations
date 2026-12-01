@@ -21,7 +21,7 @@ PHASES = {'integration suite', 'cluster configuration', 'NextGen collection depl
 
 
 def api(method, endpoint, body=None):
-    args = ['gh', 'api', '--method', method, f'repos/{REPO}/{endpoint}']
+    args = ['gh', 'api', '--method', method, endpoint if endpoint == 'graphql' else f'repos/{REPO}/{endpoint}']
     if body is not None:
         args.extend(['--input', '-'])
     return json.loads(subprocess.check_output(
@@ -67,13 +67,15 @@ def initial(suite, attempt=1):
                 updated=datetime.now(timezone.utc).isoformat(timespec='seconds'), lastLog=0)
 
 
-def initialize(suites, sha, run, attempt, request=api, created=None):
-    if (not re.fullmatch(SHA, sha) or type(run) is not int or run < 1 or
+def initialize(suites, sha, run, attempt, request=api, created=None, parallel=2):
+    if (type(parallel) is not int or not 1 <= parallel <= 128 or
+            not re.fullmatch(SHA, sha) or type(run) is not int or run < 1 or
             type(attempt) is not int or attempt < 1 or not suites or
             len(suites) != len(set(suites)) or any(suite not in SUITES for suite in suites)):
         raise ValueError('Invalid live check plan')
     base = dict(head_sha=sha, details_url=f'https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}')
     checks = dict.fromkeys(['overview', *suites])
+    checks.update(_nodes={}, _parallel=parallel)
     approved = dict(title='AWS tests approved', summary='\n'.join([
         f'**Live AWS execution** · tested `{sha}` · attempt {attempt}', '',
         '| Suite | Result | Current phase |', '| --- | --- | --- |',
@@ -90,6 +92,8 @@ def initialize(suites, sha, run, attempt, request=api, created=None):
         if type(result.get('id')) is not int or result['id'] < 1:
             raise ValueError('GitHub returned an invalid check ID')
         checks[suite] = result['id']
+        if result.get('node_id'):
+            checks['_nodes'][suite] = result['node_id']
         if created is not None:
             created(checks)
     return checks
@@ -97,6 +101,11 @@ def initialize(suites, sha, run, attempt, request=api, created=None):
 
 class Reporter:
     def __init__(self, checks, sha, run, attempt, suite, request=api, clock=time.monotonic):
+        self.nodes = dict(checks.get('_nodes', {}))
+        self.parallel = checks.get('_parallel', 2)
+        if type(self.parallel) is not int or not 1 <= self.parallel <= 128:
+            raise ValueError('Invalid live reporter capacity')
+        checks = {key: value for key, value in checks.items() if key not in {'_nodes', '_parallel'}}
         if checks and (set(checks) - {'overview'} - set(SUITES) or
                        type(checks.get('overview')) is not int or checks['overview'] < 1 or
                        any(value is not None and (type(value) is not int or value < 1)
@@ -131,7 +140,8 @@ class Reporter:
         now = self.clock()
         if not force and now < self.next_update:
             return
-        self.next_update = now + 60
+        waiting = state == 'queued' or (phase is not None and 'capacity' in phase.lower())
+        self.next_update = now + (300 if waiting else max(60, 20 * self.parallel))
         if phase is not None:
             if not re.fullmatch(r'[A-Za-z0-9 _;.-]{1,100}', phase):
                 raise ValueError('Invalid public phase')
@@ -152,7 +162,8 @@ class Reporter:
             if terminal:
                 body['conclusion'] = 'failure' if self.record['state'] == 'unknown' else state
             self.request('PATCH', f'check-runs/{self.checks[self.suite]}', body)
-            self.board()
+            if not waiting or force:
+                self.board()
         except (OSError, ValueError, TypeError, subprocess.SubprocessError, KeyError):
             # A reporting outage must not stop a worker or bypass its test/cleanup checks.
             print('::warning::Live report update unavailable; worker logs and final reports remain authoritative.',
@@ -161,27 +172,33 @@ class Reporter:
     def board(self):
         expected = {value: suite for suite, value in self.checks.items() if suite != 'overview' and value is not None}
         records = {}
-        for page in range(1, 11):
-            response = self.request('GET', f'commits/{self.sha}/check-runs?filter=all&per_page=100&page={page}')
-            for check in response['check_runs']:
-                suite = expected.get(check.get('id'))
-                if not suite:
-                    continue
-                # Failed-job reruns reuse the successful selector and its original check IDs.
-                owner = re.fullmatch(rf'aws-live/{self.run}/([1-9][0-9]*)/{re.escape(suite)}',
-                                     check.get('external_id', ''))
-                if (check.get('head_sha') != self.sha or not owner or int(owner[1]) > self.attempt or
-                        check.get('app', {}).get('slug') != 'github-actions'):
-                    raise ValueError('Unexpected live check provenance')
-                text = check.get('output', {}).get('summary', '')
-                if len(text) > 16384 or MARKER not in text or not text.endswith('-->'):
-                    raise ValueError('Invalid live check state')
-                record = validate_record(json.loads(text.rsplit(MARKER, 1)[1][:-3]))
-                if record['suite'] != suite or record['attempt'] > self.attempt:
-                    raise ValueError('Invalid live suite state')
-                records[suite] = record
-            if set(records) == set(expected.values()) or len(response['check_runs']) < 100:
-                break
+        # One bounded GraphQL query reads only this run's known checks, regardless of commit history.
+        for identifier, suite in expected.items():
+            if suite not in self.nodes:
+                self.nodes[suite] = self.request('GET', f'check-runs/{identifier}')['node_id']
+        response = self.request('POST', 'graphql', dict(
+            query='query($ids:[ID!]!){nodes(ids:$ids){... on CheckRun{databaseId externalId summary '
+                  'checkSuite{commit{oid}app{slug}}}}}',
+            variables=dict(ids=[self.nodes[suite] for suite in expected.values()])))
+        for check in response['data']['nodes']:
+            if not isinstance(check, dict):
+                raise ValueError('Missing live check')
+            suite = expected.get(check.get('databaseId'))
+            if not suite:
+                raise ValueError('Unexpected live check ID')
+            owner = re.fullmatch(rf'aws-live/{self.run}/([1-9][0-9]*)/{re.escape(suite)}',
+                                 check.get('externalId', ''))
+            source = check.get('checkSuite') or {}
+            if ((source.get('commit') or {}).get('oid') != self.sha or not owner or
+                    int(owner[1]) > self.attempt or (source.get('app') or {}).get('slug') != 'github-actions'):
+                raise ValueError('Unexpected live check provenance')
+            text = check.get('summary') or ''
+            if len(text) > 16384 or MARKER not in text or not text.endswith('-->'):
+                raise ValueError('Invalid live check state')
+            record = validate_record(json.loads(text.rsplit(MARKER, 1)[1][:-3]))
+            if record['suite'] != suite or record['attempt'] > self.attempt:
+                raise ValueError('Invalid live suite state')
+            records[suite] = record
         records[self.suite] = self.record
         lines = [f'**Live AWS execution** · tested `{self.sha}` · updates about once a minute', '',
                  '| Suite | Attempt | Result | Current phase | Tests | Cleanup |',
@@ -221,10 +238,14 @@ def finalize(checks, rows, run, attempt, sha, controller, request=api):
         if identifier:
             conclusion = ('success' if row['state'] == 'success' else
                           'cancelled' if row['state'] == 'cancelled' else 'failure')
+            record = dict(initial(row['suite'], attempt), state=row['state'],
+                          phase='Final evidence verified', tests=row['tests'],
+                          cache=row['cache'], cleanup=row['cleanup'])
+            marker = MARKER + json.dumps(validate_record(record)) + '-->'
             request('PATCH', f'check-runs/{identifier}', dict(
                 status='completed', conclusion=conclusion,
                 output=dict(title=f'{row["suite"]}: {LABELS[row["state"]]}',
-                            summary=markdown([row], run, attempt, sha, controller)),
+                            summary=markdown([row], run, attempt, sha, controller) + marker),
             ))
     conclusion = 'success' if all(row['state'] == 'success' for row in rows) else 'failure'
     request('PATCH', f'check-runs/{checks["overview"]}', dict(
@@ -243,6 +264,20 @@ def cancel_run(run, read_plan, request=api):
             type(run.get('run_attempt')) is not int or run['run_attempt'] < 1):
         raise ValueError('Unexpected cancelled AWS workflow')
     plan = read_plan(run['id'], run['run_attempt'])
+    if plan is None and run['run_attempt'] > 1:
+        candidates = []
+        for page in range(1, 11):
+            artifacts = request('GET', f'actions/runs/{run["id"]}/artifacts?per_page=100&page={page}')['artifacts']
+            for artifact in artifacts:
+                owner = re.fullmatch(rf'aws-approved-plan-{run["id"]}-([1-9][0-9]*)', artifact['name'])
+                if owner and not artifact.get('expired') and int(owner[1]) <= run['run_attempt']:
+                    candidates.append(int(owner[1]))
+            if len(artifacts) < 100:
+                break
+        else:
+            raise ValueError('Approved plan inventory exceeded its page bound')
+        if candidates:
+            plan = read_plan(run['id'], max(candidates))
     sha = plan['sha'] if plan else run.get('head_sha', '')
     if not re.fullmatch(SHA, sha):
         raise ValueError('Invalid cancelled run revision')
@@ -268,11 +303,16 @@ def cancel_run(run, read_plan, request=api):
             active_attempt = metadata.get('attempt')
             if type(active_attempt) is not int or not 0 < active_attempt <= run['run_attempt']:
                 continue
+            if owner[2] != 'overview':
+                metadata = validate_record(metadata)
+                metadata.update(state='cancelled', phase='Workflow cancelled',
+                                updated=datetime.now(timezone.utc).isoformat(timespec='seconds'))
             request('PATCH', f'check-runs/{check["id"]}', dict(
                 status='completed', conclusion='cancelled',
                 output=dict(title='AWS workflow cancelled',
                             summary='The workflow was cancelled. Cleanup is not confirmed by this check; '
-                            'the independent AWS recovery worker remains responsible for teardown.'),
+                            'the independent AWS recovery worker remains responsible for teardown.' +
+                            MARKER + json.dumps(metadata) + '-->'),
             ))
         if len(checks) < 100:
             return
@@ -295,7 +335,8 @@ def main():
         # Preserve partial IDs even if GitHub is unavailable midway through initialization.
         with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
             print('checks=' + json.dumps(checks, separators=(',', ':')), file=output)
-        if sum(value is not None for value in checks.values()) == 1 and os.environ.get('GITHUB_STEP_SUMMARY'):
+        if (sum(value is not None for key, value in checks.items() if not key.startswith('_')) == 1 and
+                os.environ.get('GITHUB_STEP_SUMMARY')):
             with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
                 print(f'\n## Live AWS progress\n\n'
                       f'[Open the live overview](https://github.com/{REPO}/runs/{checks["overview"]})\n\n'
@@ -304,7 +345,8 @@ def main():
                       file=summary)
 
     initialize(suites, os.environ['SHA'], int(os.environ['GITHUB_RUN_ID']),
-               int(os.environ['GITHUB_RUN_ATTEMPT']), created=created)
+               int(os.environ['GITHUB_RUN_ATTEMPT']), created=created,
+               parallel=int(os.environ.get('PARALLEL', '2')))
 
 
 if __name__ == '__main__':

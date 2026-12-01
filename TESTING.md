@@ -81,7 +81,9 @@ gh workflow run aws-integration.yml --ref main \
   trusted watchers update it about once a minute while running; GitHub's workflow
   graph shows queued jobs and their logs stream more frequently. This uses GitHub
   authentication and requires no AWS credentials for viewers. Reporting outages
-  do not stop workers. The observer never treats log text as a successful test.
+  do not stop workers. Capacity waits update every five minutes; active heartbeat
+  frequency scales with the global worker limit to bound GitHub API usage. The
+  observer never treats log text as a successful test.
 - The final **AWS test overview** job verifies the suite artifacts and reconciles
   the live checks. Its summary links directly to worker logs and reports; the
   `aws-overview-<attempt>` artifact contains an offline HTML report with search and
@@ -92,6 +94,9 @@ gh workflow run aws-integration.yml --ref main \
   that cleanup has completed.
 
 - Cancelling an approved run marks each suite still pending for that attempt as cancelled. When you rerun failed jobs, the suite’s **Details** link points to the attempt that produced the new result.
+
+The manual **Verify live reporting APIs** workflow checks completed-check reopening
+and GraphQL state retrieval with the actual workflow token, without AWS access.
 
 The live view uses GitHub's [updatable check runs](https://docs.github.com/en/rest/checks/runs)
 rather than a dashboard service or a polling job that holds another runner.
