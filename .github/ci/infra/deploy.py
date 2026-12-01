@@ -38,7 +38,9 @@ def render():
     workloads = resources['SandboxBoundary']['Properties']['PolicyDocument']['Statement']
     control_plane = resources['ControlPlaneBoundary']['Properties']['PolicyDocument']['Statement']
     # Restore the existing fixture grants when the snapshot suites are re-enabled.
-    workloads[:] = [statement for statement in workloads if statement.get('Sid') not in {'FixtureIndex', 'FixtureObjects'}]
+    workloads[:] = [
+        statement for statement in workloads if statement.get('Sid') not in {'FixtureIndex', 'FixtureObjects'}
+    ]
     for statement in workloads:
         if statement.get('Sid') in {'DiscoverRegionalInfrastructure', 'TagAtCreation', 'UseSandboxNetwork',
                                     'UseImages', 'AutoModeCreate', 'AutoModeManage', 'EksManagedSecurityGroup',
