@@ -57,6 +57,9 @@
       "mirror.gcr.io:443",
       "storage.googleapis.com:443"
     ],
+    "helm-cli": [
+      "get.helm.sh:443"
+    ],
     "kubernetes": [
       "dl.k8s.io:443",
       "get.helm.sh:443",
@@ -228,7 +231,8 @@
       "purposes": [
         "github",
         "bootstrap",
-        "package"
+        "package",
+        "helm-cli"
       ]
     },
     "ci-jobs.yml/python-lint": {

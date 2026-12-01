@@ -6,9 +6,16 @@ import unittest
 from unittest.mock import patch
 
 import linux_guard
+import render
 
 
 class Policy(unittest.TestCase):
+    def test_macos_helm_origin_is_allowed_only_outside_cache_only_mode(self):
+        job = render.POLICY['jobs']['ci-jobs.yml/gradle-build-macos']
+        step = render.guard(job, ({}, set()))
+        self.assertIn("${{ !inputs.cache-only && 'get.helm.sh:443' || '' }}", step)
+        self.assertEqual(step.count('get.helm.sh:443'), 1)
+
     def test_initialization_waits_for_both_the_allowlist_and_reject_rule(self):
         allow = '-A OUTPUT -o eth0 -d 93.184.215.14/32 -p tcp --dport 443 -j ACCEPT'
         reject = '-A OUTPUT -o eth0 -j REJECT --reject-with icmp-port-unreachable'
