@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import yaml
 
@@ -10,6 +11,22 @@ import yaml
 CLUSTER_WORKFLOWS = Path(__file__).resolve().parents[1].joinpath(
     "testWorkflows/clusterWorkflows.yaml"
 )
+
+
+def test_scheduled_and_matrix_jobs_build_only_their_source_image():
+    selector = CLUSTER_WORKFLOWS.parents[4] / ".github/scripts/local-integ-matrix.py"
+
+    def jobs(mode):
+        return json.loads(subprocess.check_output([sys.executable, str(selector), "--mode", mode]))["include"]
+
+    standard = jobs("standard")
+    image_tasks = {row["source"]: row["testImageTask"] for row in standard}
+    for mode in ("hourly", "solr", "matrix", "canary"):
+        for row in jobs(mode):
+            if row["source"] in image_tasks:
+                assert row["testImageTask"] == image_tasks[row["source"]]
+    assert len(jobs("hourly")) == 7
+    assert len(jobs("solr")) == 2
 
 
 def test_starved_opensearch_2_19_reuses_single_node_template():
