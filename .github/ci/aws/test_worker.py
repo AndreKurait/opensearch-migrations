@@ -1,4 +1,5 @@
 import json
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -25,6 +26,27 @@ class TestCloudWorker(unittest.TestCase):
             'CI_ROLE_BOUNDARY_ARN': f'arn:aws:iam::{self.account}:policy/Sandbox',
             'CI_WORKER_CIDR': '192.0.2.1/32',
         }, clear=True))
+
+    def test_cleanup_missing_resources_are_clear_and_access_errors_still_fail(self):
+        worker = Worker('eks', self.temp)
+        for operation, missing in [
+            (lambda: worker.describe_stack('test-stack'), 'ValidationError: Stack does not exist'),
+            (lambda: worker.remove_bucket('test-stage'), '(404) when calling HeadBucket: Not Found'),
+        ]:
+            for message, expected in [(missing, True), ('AccessDenied: permission denied', False)]:
+                with self.subTest(message=message):
+                    error = subprocess.CalledProcessError(1, ['aws'], stderr=message)
+                    with patch('run.command', side_effect=error), \
+                            patch('sys.stdout', new_callable=io.StringIO) as output, \
+                            patch('sys.stderr', new_callable=io.StringIO) as errors:
+                        if expected:
+                            self.assertIsNone(operation())
+                            self.assertIn('Already absent:', output.getvalue())
+                            self.assertEqual('', errors.getvalue())
+                        else:
+                            with self.assertRaises(subprocess.CalledProcessError):
+                                operation()
+                            self.assertIn('AccessDenied', errors.getvalue())
 
     def test_aoss_filters_select_only_the_requested_endpoints(self):
         for ids, expected in [('0021', (True, False)), ('0024', (False, True)), ('0024; 0021', (True, True))]:
