@@ -59,7 +59,7 @@ jobs:
           cp "$chart/$hook" "$RUNNER_TEMP/fixed-hook.tpl"
           helm template fixed "$chart" -f "$chart/valuesForLocalK8s.yaml" -n ma --kube-version 1.35.0             --show-only templates/resources/abs/azurite.yaml             --show-only templates/resources/abs/azuriteTestCredentials.yaml > "$RUNNER_TEMP/server.yaml"
           helm template fixed "$chart" -f "$chart/valuesForLocalK8s.yaml" -n ma --kube-version 1.35.0             --show-only "$hook" > "$RUNNER_TEMP/fixed.yaml"
-          git show 3f11b8911e5146e8cd9a35ee17e374789710b46a:"$chart/$hook" > "$chart/$hook"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/3f11b8911e5146e8cd9a35ee17e374789710b46a/$chart/$hook" -o "$chart/$hook"
           helm template baseline "$chart" -f "$chart/valuesForLocalK8s.yaml" -n ma --kube-version 1.35.0             --show-only "$hook" > "$RUNNER_TEMP/baseline.yaml"
           cp "$RUNNER_TEMP/fixed-hook.tpl" "$chart/$hook"
           kubectl --context kind-azurite-check create namespace ma
