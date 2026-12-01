@@ -16,10 +16,15 @@ def main():
     identifier = check['id']
     try:
         api('PATCH', f'check-runs/{identifier}', dict(status='completed', conclusion='neutral'))
-        reopened = api('PATCH', f'check-runs/{identifier}',
-                       dict(status='in_progress', conclusion=None, completed_at=None))
-        print(f'Reopened check: status={reopened["status"]}, conclusion={reopened.get("conclusion")}')
-        if reopened['status'] != 'in_progress':
+        repository = api('GET', '')['node_id']
+        reset = api('POST', 'graphql', dict(
+            query='mutation($input:UpdateCheckRunInput!){updateCheckRun(input:$input){checkRun{status conclusion}}}',
+            variables=dict(input=dict(repositoryId=repository, checkRunId=check['node_id'],
+                                      status='IN_PROGRESS', conclusion=None, completedAt=None)),
+        ))
+        reopened = reset.get('data', {}).get('updateCheckRun', {}).get('checkRun')
+        print(f'GraphQL reset result: {reset}')
+        if not reopened or reopened['status'] != 'IN_PROGRESS' or reopened['conclusion'] is not None:
             raise ValueError('GitHub did not reopen the completed check')
         response = api('POST', 'graphql', dict(
             query='query($ids:[ID!]!){nodes(ids:$ids){... on CheckRun{databaseId summary}}}',
