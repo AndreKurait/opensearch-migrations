@@ -1,0 +1,78 @@
+name: Verify restored dependency cache objects
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/cache-object-diagnostic]
+    paths: [.github/workflows/cache-object-diagnostic.yml]
+permissions: {contents: read, actions: read}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - name: Restore the published index
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .migrations-public-dependency-cache-v1/index.json
+          key: migrations-public-deps-v1-index-0000000004672664986900011796154483269-a697b9aa7322b1868d34d0cbcb503cc72130e8e7be12f21fcd26c2f8d8522288
+          fail-on-cache-miss: true
+      - name: Show the five catalog entries
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const digests = new Set([
+            '5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543',
+            'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d',
+            'b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325',
+            'c2f36f3289a01c7c93ca11f84d740a170e0af1d2d0280bd523a409a62b8dfa1d',
+            'ef0290a2deabad86a2623552712033a7107a9f5b310af00519b4ddd5b348ef4e',
+          ]);
+          const index = JSON.parse(fs.readFileSync('.migrations-public-dependency-cache-v1/index.json', 'utf8'));
+          const entries = index.entries.filter(entry => digests.has(entry.digest));
+          console.log(JSON.stringify(entries, null, 2));
+          if (new Set(entries.map(entry => entry.digest)).size !== digests.size) {
+            throw new Error('One or more target digests are absent from the published index');
+          }
+          NODE
+      - name: Restore npm is-number
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .migrations-public-dependency-cache-v1/blobs/object-5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543
+          key: migrations-public-deps-v1-blob-object-5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543
+          fail-on-cache-miss: true
+      - name: Restore kind v0.33.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .migrations-public-dependency-cache-v1/blobs/object-aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          key: migrations-public-deps-v1-blob-object-aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          fail-on-cache-miss: true
+      - name: Restore Kyverno chart
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .migrations-public-dependency-cache-v1/blobs/object-b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325
+          key: migrations-public-deps-v1-blob-object-b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325
+          fail-on-cache-miss: true
+      - name: Restore macOS Helm archive
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .migrations-public-dependency-cache-v1/blobs/object-c2f36f3289a01c7c93ca11f84d740a170e0af1d2d0280bd523a409a62b8dfa1d
+          key: migrations-public-deps-v1-blob-object-c2f36f3289a01c7c93ca11f84d740a170e0af1d2d0280bd523a409a62b8dfa1d
+          fail-on-cache-miss: true
+      - name: Restore SonarQube manifest
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .migrations-public-dependency-cache-v1/blobs/object-ef0290a2deabad86a2623552712033a7107a9f5b310af00519b4ddd5b348ef4e
+          key: migrations-public-deps-v1-blob-object-ef0290a2deabad86a2623552712033a7107a9f5b310af00519b4ddd5b348ef4e
+          fail-on-cache-miss: true
+      - name: Verify restored bytes
+        run: |
+          set -euo pipefail
+          cd .migrations-public-dependency-cache-v1/blobs
+          printf '%s  %s\n' \
+            '5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543  object-5bb065fb18b07a287857e3a377885adeaec154de6cf4466e047da3de9c32d543' \
+            'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  object-aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d' \
+            'b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325  object-b0d74512ea707e7612a36886a8ac1369d3ed5df71bc8cd64ba2b1abe98865325' \
+            'c2f36f3289a01c7c93ca11f84d740a170e0af1d2d0280bd523a409a62b8dfa1d  object-c2f36f3289a01c7c93ca11f84d740a170e0af1d2d0280bd523a409a62b8dfa1d' \
+            'ef0290a2deabad86a2623552712033a7107a9f5b310af00519b4ddd5b348ef4e  object-ef0290a2deabad86a2623552712033a7107a9f5b310af00519b4ddd5b348ef4e' \
+            | sha256sum -c -
