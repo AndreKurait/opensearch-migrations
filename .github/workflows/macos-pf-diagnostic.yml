@@ -1,0 +1,145 @@
+name: Diagnose macOS PF service connectivity
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/diagnose-macos-build]
+    paths: [.github/workflows/macos-pf-diagnostic.yml]
+permissions: {contents: read, actions: read}
+jobs:
+  connectivity:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Capture runner service hostnames before installing PF
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.parse
+          from pathlib import Path
+
+          hosts = set()
+          def add_url(value):
+              try:
+                  host = urllib.parse.urlsplit(value).hostname
+              except (AttributeError, ValueError):
+                  return
+              if host:
+                  hosts.add(host)
+
+          for name in (
+              'ACTIONS_CACHE_URL',
+              'ACTIONS_RESULTS_URL',
+              'ACTIONS_RUNTIME_URL',
+              'ACTIONS_ID_TOKEN_REQUEST_URL',
+          ):
+              add_url(os.environ.get(name, ''))
+
+          runner_root = Path(os.environ['RUNNER_WORKSPACE']).parents[2] / 'actions-runner'
+          settings = {}
+          for file in runner_root.glob('.runner*'):
+              try:
+                  data = json.loads(file.read_text())
+              except (OSError, ValueError):
+                  continue
+              for key in ('ServerUrl', 'ServerUrlV2', 'UseV2Flow'):
+                  if key in data:
+                      settings[key] = data[key]
+              add_url(data.get('ServerUrl', ''))
+              add_url(data.get('ServerUrlV2', ''))
+
+          for file in (runner_root / '_diag').glob('Runner_*.log'):
+              try:
+                  text = file.read_text(errors='replace')
+              except OSError:
+                  continue
+              for url in re.findall(r'https://[^\s"\'<>\\)]+', text):
+                  add_url(url)
+
+          for url in (
+              'https://api.github.com/',
+              'https://pipelines.actions.githubusercontent.com/',
+              'https://results-receiver.actions.githubusercontent.com/',
+              'https://broker.actions.githubusercontent.com/',
+          ):
+              add_url(url)
+
+          result = {
+              'settings': {
+                  key: (urllib.parse.urlsplit(str(value)).hostname if key.startswith('ServerUrl') else value)
+                  for key, value in settings.items()
+              },
+              'hosts': sorted(hosts),
+          }
+          Path(os.environ['RUNNER_TEMP'], 'pf-endpoints.json').write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          PY
+      - name: Install the current PF policy
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          GITHUB_META_TOKEN: ${{ github.token }}
+          PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/darwin_guard.py"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/4590d39ac206f3cdfcc87ac0d76c9d709ae24296/.github/ci/network/darwin_guard.py" -o "$guard"
+          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = 581fa7da5f9265e38b8211c4e3a20641b1401a8c934578ca6a3098435f7fcb8c
+          /usr/bin/python3 "$guard" install
+      - name: Test service connectivity through PF
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import socket
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          result = json.loads(Path(os.environ['RUNNER_TEMP'], 'pf-endpoints.json').read_text())
+          table = subprocess.run(
+              ['sudo', '-n', '/sbin/pfctl', '-a', 'com.apple/migrations-egress', '-t', 'migrations443', '-T', 'show'],
+              check=True, capture_output=True, text=True,
+          ).stdout
+          allowed = {line.strip() for line in table.splitlines() if line.strip()}
+          print(f'PF migrations443 entries: {len(allowed)}')
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+          for round_number in range(3):
+              print(f'--- connectivity round {round_number + 1} ---', flush=True)
+              for host in result['hosts']:
+                  try:
+                      addresses = sorted({
+                          row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                      })
+                  except socket.gaierror as error:
+                      print(f'{host}: DNS ERROR {error}', flush=True)
+                      continue
+                  for address in addresses:
+                      try:
+                          with socket.create_connection((address, 443), timeout=4):
+                              tcp = 'ok'
+                      except OSError as error:
+                          tcp = f'{type(error).__name__}: {error}'
+                      print(f'{host}: {address}: pf_table={address in allowed} tcp={tcp}', flush=True)
+                  try:
+                      with opener.open(f'https://{host}/', timeout=8) as response:
+                          print(f'{host}: HTTPS status={response.status}', flush=True)
+                  except urllib.error.HTTPError as error:
+                      print(f'{host}: HTTPS status={error.code}', flush=True)
+                  except Exception as error:
+                      print(f'{host}: HTTPS ERROR {type(error).__name__}: {error}', flush=True)
+              if round_number < 2:
+                  time.sleep(30)
+          PY
+      - name: Show runner listener sockets
+        if: always()
+        run: |
+          pids=$({ pgrep -x Runner.Listener; pgrep -x Runner.Worker; } | sort -u | paste -sd, - || true)
+          if [ -n "$pids" ]; then sudo -n lsof -nP -a -p "$pids" -iTCP -sTCP=ESTABLISHED; fi
+      - name: Release the diagnostic firewall
+        if: always()
+        run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
