@@ -70,7 +70,7 @@ jobs:
       queue: max
     needs: worker
     if: >-
-      always() &&
+      !cancelled() &&
       github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
