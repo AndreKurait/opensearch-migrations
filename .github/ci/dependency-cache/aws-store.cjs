@@ -165,6 +165,7 @@ async function openRecorder(options = {}) {
     const known = catalog.get(shardKey(key))?.entries.get(key);
     let state;
     const pinned = key.startsWith('/v2/') ? /\/(?:blobs|manifests)\/sha256:([a-f0-9]{64})$/.exec(key)?.[1] : undefined;
+    const mutableManifest = key.startsWith('/v2/') && key.includes('/manifests/') && !pinned;
     const expected = observation ? observation.digest : pinned;
     if (known && isDigest(expected) && known.digest === expected && isFreshEntry(known, current)) {
       // Trusted key/digest observations and digest-addressed OCI URLs can use the same verified mapping.
@@ -178,10 +179,10 @@ async function openRecorder(options = {}) {
           if ((observation?.digest && data?.digest !== observation.digest) || (observation?.missing && data !== null)) {
             // Registry indexes can change between a build and its asynchronous receipt import.
             // Publish only the fresh bytes fetched by this worker from the fixed registry.
-            if (wantFile || !observation.digest || !data || !proxy.isPackageIndex?.(key)) {
+            if (wantFile || !observation.digest || !data || !(mutableManifest || proxy.isPackageIndex?.(key))) {
               throw new Error(`Public origin no longer matches the main-worker dependency observation for ${key}`);
             }
-            console.info(`Refreshed changed package index ${key}`);
+            console.info(`Refreshed changed registry metadata ${key}`);
           }
           const entry = checkEntry(data === null ? {key, missing: true, digest: null, size: 0, type: '', accessed: observedAt, verifiedAt: current} :
             {key, digest: data.digest, size: data.size, type: data.type, accessed: observedAt, verifiedAt: current}, proxy.validateKey);
@@ -195,6 +196,9 @@ async function openRecorder(options = {}) {
         requests.set(identity, request.catch(error => { requests.delete(identity); throw error; }));
       }
       state = await requests.get(identity);
+    }
+    if (wantFile && observation?.digest && state.entry.digest !== observation.digest) {
+      throw new Error(`Public origin no longer matches the main-worker dependency observation for ${key}`);
     }
     const entry = {...state.entry, accessed: observedAt};
     if (newer(entry, entries.get(key))) entries.set(key, entry);

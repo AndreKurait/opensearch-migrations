@@ -154,6 +154,30 @@ test('native snapshots ignore newer routes without making them restorable or wri
   await snapshot.close();
 });
 
+test('receipt import refreshes OCI tags while retaining digest checks for manifests and blobs', async () => {
+  const {storage} = fixture();
+  const recorder = await openRecorder({storage, proxy: origin('new manifest'), now: () => 100});
+  const observation = {digest: 'a'.repeat(64), accessed: 90};
+  const image = '/v2/gcr/amazon/aws-cli';
+  await recorder.importObservation({...observation, key: image + '/manifests/latest'});
+  await assert.rejects(
+    recorder.importObservation({...observation, key: image + '/manifests/sha256:' + observation.digest}),
+    /no longer matches/,
+  );
+  await assert.rejects(
+    recorder.importObservation({...observation, key: image + '/blobs/sha256:' + observation.digest}),
+    /no longer matches/,
+  );
+  await assert.rejects(
+    recorder.resolve(image + '/manifests/latest', observation),
+    /no longer matches/,
+  );
+  const [entry] = await recorder.close();
+  assert.equal(entry.digest, createHash('sha256').update('new manifest').digest('hex'));
+  assert.equal(entry.verifiedAt, 100);
+  assert.equal(entry.accessed, 90);
+});
+
 
 test('receipt import independently refreshes a changed package index and still verifies tarballs', async () => {
   const {storage} = fixture();
