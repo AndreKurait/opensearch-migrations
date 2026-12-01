@@ -518,6 +518,7 @@ jobs:
           read-only: true
 
       - name: Run Gradle tests with striping
+        id: gradle_tests
         run: |
           MAX_WORKERS=$(( $(nproc) - 1 ))
           ./gradlew allTests mergeJacocoReports \
@@ -555,7 +556,8 @@ jobs:
             **/build/test-results/**/TEST-*.xml
 
       - name: Upload coverage to Codecov
-        if: always() && !inputs.cache-only && env.HAS_CODECOV_TOKEN == 'true'
+        if: always() && !inputs.cache-only && env.HAS_CODECOV_TOKEN == 'true' && contains(fromJSON('["success","failure"]'), steps.gradle_tests.outcome)
+        timeout-minutes: 10
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           fail_ci_if_error: true
