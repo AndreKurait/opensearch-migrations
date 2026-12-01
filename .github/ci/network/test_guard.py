@@ -19,7 +19,7 @@ class DarwinGuard(unittest.TestCase):
             root = Path(directory) / 'actions-runner'
             root.mkdir()
             for name, key, url in [
-                ('.runner', 'ServerUrl', 'https://pipelines.actions.githubusercontent.com/tenant'),
+                ('.runner', 'serverUrl', 'https://pipelines.actions.githubusercontent.com/tenant'),
                 ('.runner_migrated', 'ServerUrlV2', 'https://broker.actions.githubusercontent.com/'),
             ]:
                 (root / name).write_text(json.dumps({key: url}))

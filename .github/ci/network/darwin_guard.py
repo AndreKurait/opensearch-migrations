@@ -64,9 +64,11 @@ def runner_service_hosts(runner_root):
             continue
         if not isinstance(settings, dict):
             continue
-        for key in ('ServerUrl', 'ServerUrlV2'):
+        for key, value in settings.items():
+            if key.lower() not in ('serverurl', 'serverurlv2'):
+                continue
             try:
-                url = urllib.parse.urlsplit(settings.get(key, ''))
+                url = urllib.parse.urlsplit(value)
                 host = url.hostname or ''
             except (AttributeError, TypeError, ValueError):
                 continue
