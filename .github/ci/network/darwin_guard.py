@@ -55,6 +55,26 @@ def addresses(host):
         return set()
 
 
+def runner_service_hosts(runner_root):
+    hosts = set()
+    for name in ('.runner', '.runner_migrated'):
+        try:
+            settings = json.loads((runner_root / name).read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(settings, dict):
+            continue
+        for key in ('ServerUrl', 'ServerUrlV2'):
+            try:
+                url = urllib.parse.urlsplit(settings.get(key, ''))
+                host = url.hostname or ''
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if url.scheme == 'https' and host.endswith(('.actions.githubusercontent.com', '.githubapp.com')):
+                hosts.add(host + ':443')
+    return hosts
+
+
 def configured_hosts():
     hosts = set(os.environ['PUBLIC_ENDPOINTS'].split())
     for endpoint in hosts:
@@ -80,6 +100,10 @@ def configured_hosts():
         host = url.hostname or ''
         if url.scheme == 'https' and host.endswith(('.actions.githubusercontent.com', '.githubapp.com')):
             hosts.add(host + ':443')
+    workspace = os.environ.get('RUNNER_WORKSPACE', '')
+    if workspace:
+        runner_root = Path(workspace).parent.parent / 'actions-runner'
+        hosts.update(runner_service_hosts(runner_root))
     for host in [
         'codeload.github.com',
         'results-receiver.actions.githubusercontent.com',

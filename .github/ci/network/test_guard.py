@@ -1,12 +1,44 @@
 """Guard regressions. Run the packet fixture with sudo unshare --net and no host firewall writes."""
 
+import json
 import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+import darwin_guard
 import linux_guard
 import render
+
+
+class DarwinGuard(unittest.TestCase):
+    def test_runner_service_urls_are_read_from_current_and_migrated_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'actions-runner'
+            root.mkdir()
+            for name, key, url in [
+                ('.runner', 'ServerUrl', 'https://pipelines.actions.githubusercontent.com/tenant'),
+                ('.runner_migrated', 'ServerUrlV2', 'https://broker.actions.githubusercontent.com/'),
+            ]:
+                (root / name).write_text(json.dumps({key: url}))
+            self.assertEqual(
+                darwin_guard.runner_service_hosts(root),
+                {
+                    'pipelines.actions.githubusercontent.com:443',
+                    'broker.actions.githubusercontent.com:443',
+                },
+            )
+
+    def test_runner_service_urls_reject_non_https_and_untrusted_hosts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.runner').write_text(json.dumps({
+                'ServerUrl': 'http://pipelines.actions.githubusercontent.com/tenant',
+                'ServerUrlV2': 'https://broker.actions.githubusercontent.com.example.com/',
+            }))
+            self.assertEqual(darwin_guard.runner_service_hosts(root), set())
 
 
 class Policy(unittest.TestCase):
