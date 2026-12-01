@@ -16,7 +16,9 @@ def main():
     identifier = check['id']
     try:
         api('PATCH', f'check-runs/{identifier}', dict(status='completed', conclusion='neutral'))
-        repository = api('GET', '')['node_id']
+        repository = api('POST', 'graphql', dict(
+            query='query{repository(owner:"AndreKurait",name:"opensearch-migrations"){id}}',
+        ))['data']['repository']['id']
         reset = api('POST', 'graphql', dict(
             query='mutation($input:UpdateCheckRunInput!){updateCheckRun(input:$input){checkRun{status conclusion}}}',
             variables=dict(input=dict(repositoryId=repository, checkRunId=check['node_id'],
