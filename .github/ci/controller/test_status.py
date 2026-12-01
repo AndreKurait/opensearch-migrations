@@ -115,7 +115,9 @@ class StatusTests(unittest.TestCase):
                 with patch.object(status, 'api') as api, self.assertRaises(ValueError):
                     status.main()
                 api.assert_not_called()
-            event_path.write_text(json.dumps({'action': 'completed', 'workflow_run': run}))
-            with patch.object(status, 'read_artifact', return_value=self.plan), patch.object(status, 'publish') as post:
-                status.main()
-            post.assert_called_once_with(self.plan, 'error')
+            for trigger in ('issue_comment', 'workflow_run'):
+                event_path.write_text(json.dumps({'action': 'completed', 'workflow_run': dict(run, event=trigger)}))
+                with patch.object(status, 'read_artifact', return_value=self.plan), \
+                        patch.object(status, 'publish') as post:
+                    status.main()
+                post.assert_called_once_with(self.plan, 'error')

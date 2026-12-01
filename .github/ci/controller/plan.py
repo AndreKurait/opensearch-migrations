@@ -8,6 +8,7 @@ from pathlib import Path
 from capacity import config, lanes
 from parameters import ALIASES, SUITES, parameters
 from suites import DISABLED_SUITES
+from label_signal import read_request
 
 ALL = tuple(SUITES)
 DEFAULT_PR_SUITE = 'cfn-create'
@@ -67,13 +68,9 @@ def plan(event_name, event, repository, sha, ref, authenticate=api):
         sha, group = command.groups()
         pull = event['issue']['number']
         actor = event['comment']['user']['login']
-    elif event_name == 'pull_request_target':
-        group = event['label']['name']
-        if event['action'] != 'labeled' or group not in GROUPS or group == 'all':
-            raise ValueError('Expected an AWS suite label')
-        pull = event['pull_request']['number']
-        sha = event['pull_request']['head']['sha']
-        actor = event['sender']['login']
+    elif event_name == 'workflow_run':
+        request = read_request(event, repository, GROUPS, authenticate)
+        group, pull, sha, actor = (request[key] for key in ('label', 'pr', 'sha', 'actor'))
     elif event_name == 'schedule':
         suites = SCHEDULES[event['schedule']]
         if event['schedule'] == CANARY:

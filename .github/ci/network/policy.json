@@ -407,6 +407,13 @@
       ],
       "nativePrivileges": false
     },
+    "aws-pr-label.yml/signal": {
+      "delegates": "./.github/workflows/aws-pr-label-signal.yml"
+    },
+    "aws-pr-label-signal.yml/record": {
+      "purposes": ["github"],
+      "nativePrivileges": false
+    },
     "aws-integration.yml/select": {
       "purposes": [
         "github"

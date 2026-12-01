@@ -37,14 +37,16 @@ class ApprovalTests(unittest.TestCase):
         return plan.plan(event, self.event, REPO, 'a' * 40, ref, self.api)
 
     def test_label_application_approves_only_event_head_and_selected_group(self):
-        self.event.update(action='labeled', label={'name': 'run-cfn-tests'}, sender={'login': 'reviewer'},
-                          pull_request={'number': 12, 'head': {'sha': SHA}})
-        self.assertEqual(['cfn-create', 'cfn-import'], json.loads(self.select('pull_request_target')['matrix']))
-        self.permission = 'read'
-        with self.assertRaises(PermissionError):
-            self.select('pull_request_target')
-        self.permission = 'maintain'
-        self.pr['head']['sha'] = 'd' * 40
+        request = dict(pr=12, sha=SHA, label='run-cfn-tests', actor='reviewer')
+        with patch.object(plan, 'read_request', return_value=request):
+            self.assertEqual(['cfn-create', 'cfn-import'], json.loads(self.select('workflow_run')['matrix']))
+            self.permission = 'read'
+            with self.assertRaises(PermissionError):
+                self.select('workflow_run')
+            self.permission = 'maintain'
+            self.pr['head']['sha'] = 'd' * 40
+            with self.assertRaises(ValueError):
+                self.select('workflow_run')
         with self.assertRaises(ValueError):
             self.select('pull_request_target')
 
