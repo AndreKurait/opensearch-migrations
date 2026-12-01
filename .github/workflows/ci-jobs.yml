@@ -361,6 +361,7 @@ jobs:
       - run: python3 -m unittest discover -s .github/ci/controller -v
       - run: python3 -m unittest discover -s .github/ci/aws -v
       - run: python3 -m unittest discover -s .github/ci/infra -v
+      - run: python3 -m unittest discover -s .github/ci/dependency-cache -p 'test_*.py' -v
 
   gradle-repository-tests:
     if: *run_ci

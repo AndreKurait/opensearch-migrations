@@ -657,6 +657,12 @@
         "bootstrap",
         "package"
       ]
+    },
+    "dependency-cache-retention.yml/retire": {
+      "purposes": [
+        "github"
+      ],
+      "nativePrivileges": false
     }
   },
   "version": "v2.21.1"
