@@ -10,22 +10,36 @@ phases:
     commands:
       - |
         set -euo pipefail
+        actual_role=$(aws sts get-caller-identity --query Arn --output text)
+        if [[ "$actual_role" == */"${CI_MAIN_WORKER_ROLE_ARN##*/}"/* ]]; then
+          export CI_WORKER_ROLE_ARN="$CI_MAIN_WORKER_ROLE_ARN"
+          export CI_AWS_BUILDKIT_WRITE=true
+        fi
         mkdir -p "$CODEBUILD_SRC_DIR/ci-results"
         [[ "$CI_STAGE" =~ ^ci-[a-z0-9]{1,12}$ ]]
         [[ "$CI_SUITE" =~ ^[a-z][a-z0-9-]{1,48}$ ]]
+        [[ "$CI_RECOVERY_SHA256" =~ ^[a-f0-9]{64}$ ]]
+        aws s3api get-object --bucket "$CI_RECOVERY_BUCKET" --key "recovery/$CI_RECOVERY_SHA256.tar.gz" /tmp/ci-control.tar.gz >/dev/null
+        echo "$CI_RECOVERY_SHA256  /tmp/ci-control.tar.gz" | sha256sum -c -
+        mkdir -p "$CODEBUILD_SRC_DIR/control"
+        tar -xzf /tmp/ci-control.tar.gz -C "$CODEBUILD_SRC_DIR/control"
         if [[ "${CI_MODE:-}" == cleanup ]]; then
-          [[ "$CI_RECOVERY_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          aws s3api get-object --bucket "$CI_RECOVERY_BUCKET" --key "recovery/$CI_RECOVERY_SHA256.tar.gz" /tmp/ci-cleanup.tar.gz >/dev/null
-          echo "$CI_RECOVERY_SHA256  /tmp/ci-cleanup.tar.gz" | sha256sum -c -
-          mkdir -p "$CODEBUILD_SRC_DIR/harness"
-          tar -xzf /tmp/ci-cleanup.tar.gz -C "$CODEBUILD_SRC_DIR/harness"
+          ln -s "$CODEBUILD_SRC_DIR/control" "$CODEBUILD_SRC_DIR/harness"
         else
           [[ "$CI_GIT_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CI_GIT_REF" =~ ^(refs/pull/[1-9][0-9]*/head|refs/heads/main)$ ]]
           [[ -z "${CI_RELEASE_VERSION:-}" || "$CI_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           git init -q "$CODEBUILD_SRC_DIR/harness"
           git -C "$CODEBUILD_SRC_DIR/harness" fetch --no-tags --depth=1 https://github.com/AndreKurait/opensearch-migrations.git "$CI_GIT_SHA"
-          git -C "$CODEBUILD_SRC_DIR/harness" checkout --quiet --detach FETCH_HEAD
+          if [[ "${CI_AWS_BUILDKIT_WRITE:-}" == true ]]; then
+            [[ "$CI_GIT_REF" == refs/heads/main ]]
+            head_sha=$(git ls-remote https://github.com/AndreKurait/opensearch-migrations.git refs/heads/main | cut -f1)
+            if [[ "$head_sha" != "$CI_GIT_SHA" ]]; then
+              git -C "$CODEBUILD_SRC_DIR/harness" fetch --filter=blob:none --unshallow https://github.com/AndreKurait/opensearch-migrations.git refs/heads/main:refs/remotes/origin/main
+              git -C "$CODEBUILD_SRC_DIR/harness" merge-base --is-ancestor "$CI_GIT_SHA" refs/remotes/origin/main
+            fi
+          fi
+          git -C "$CODEBUILD_SRC_DIR/harness" checkout --quiet --detach "$CI_GIT_SHA"
           test "$(git -C "$CODEBUILD_SRC_DIR/harness" rev-parse HEAD)" = "$CI_GIT_SHA"
           printf 'Verified candidate %s\n' "$CI_GIT_SHA"
           if [[ -n "${CI_RELEASE_VERSION:-}" ]]; then
@@ -34,10 +48,6 @@ phases:
             git -C "$CODEBUILD_SRC_DIR/release" checkout --quiet --detach FETCH_HEAD
             echo "Release $CI_RELEASE_VERSION at $(git -C "$CODEBUILD_SRC_DIR/release" rev-parse HEAD)"
           fi
-        fi
-        if [[ "${CI_MODE:-}" != cleanup ]] && ! command -v skopeo >/dev/null; then
-          apt-get update -qq
-          apt-get install -y -qq skopeo
         fi
         cat > /tmp/migrations-native-suite.sh <<'WORKER'
         #!/usr/bin/env bash
@@ -70,15 +80,35 @@ phases:
           2114c9dea2844dce6d0ee2d792a9aae846be8cf53d5b19dc2988b5a0e8fec26e "$tool_dir/helm.tgz"
         tar -xzf "$tool_dir/helm.tgz" -C "$tool_dir" linux-amd64/helm
         install -m 0755 "$tool_dir/linux-amd64/helm" /usr/local/bin/helm
-        if [[ -n "${CI_DEPENDENCY_PROXY_URL:-}" && -x "$harness/.github/ci/infra/native-oci.cjs" ]]; then
+        if [[ -n "${CI_DEPENDENCY_PROXY_URL:-}" && -x "$CODEBUILD_SRC_DIR/control/.github/ci/infra/native-oci.cjs" ]]; then
           mkdir "$tool_dir/record"
-          for tool in crane helm; do ln -s "$harness/.github/ci/infra/native-oci.cjs" "$tool_dir/record/$tool"; done
+          for tool in crane helm; do ln -s "$CODEBUILD_SRC_DIR/control/.github/ci/infra/native-oci.cjs" "$tool_dir/record/$tool"; done
           export PATH="$tool_dir/record:$PATH"
         fi
         command -v jq && docker buildx version && docker info >/dev/null
+        if [[ -n "${CI_DEPENDENCY_PROXY_URL:-}" ]]; then
+          # On a miss the broker fetches upstream and records it for publication.
+          export CI_AWS_DOCKERFILE_NETWORK=none
+        fi
         command="$CI_SUITE"
         if [[ "${CI_MODE:-}" == cleanup ]]; then command=cleanup; fi
-        python3 -u "$harness/.github/ci/aws/run.py" "$command"
+        runner="$harness/.github/ci/aws/run.py"
+        if [[ "${CI_SEPARATE_CLEANUP:-}" == true && "$command" != cleanup ]] && ! grep -q CI_SEPARATE_CLEANUP "$runner"; then
+          # Historical reviewed candidates have an unconditional cleanup() in finally.
+          # Run their own tests and JUnit generation, with teardown delegated to recovery.
+          python3 -u - "$runner" "$command" <<'PYTHON'
+        import runpy, sys
+        from pathlib import Path
+        runner, command = sys.argv[1:]
+        sys.path.insert(0, str(Path(runner).parent))
+        sys.argv = [runner, command]
+        old_runner = runpy.run_path(runner)
+        old_runner['Worker'].cleanup = lambda worker: []
+        raise SystemExit(old_runner['main']())
+        PYTHON
+        else
+          python3 -u "$runner" "$command"
+        fi
         WORKER
   build:
     commands:
@@ -86,13 +116,15 @@ phases:
         set -euo pipefail
         cd "$CODEBUILD_SRC_DIR/harness"
         if [[ -n "${CI_RELEASE_VERSION:-}" ]]; then cd "$CODEBUILD_SRC_DIR/release"; fi
-        recorder="$CODEBUILD_SRC_DIR/harness/.github/ci/dependency-cache/cli.cjs"
-        if [[ "${CI_MODE:-}" != cleanup && "${CI_GIT_REF:-}" == refs/heads/main && -f "$recorder" ]]; then
-          export CI_DEPENDENCY_RECEIPT="$CODEBUILD_SRC_DIR/ci-results/dependency-requests.json"
-          export CI_CACHE_TRUSTED_DOCKER=1
-          node "$recorder" record-worker -- bash /tmp/migrations-native-suite.sh
-        else
-          bash /tmp/migrations-native-suite.sh
+        recorder="$CODEBUILD_SRC_DIR/control/.github/ci/dependency-cache/cli.cjs"
+        export CI_DEPENDENCY_ORIGIN_REPORT="$CODEBUILD_SRC_DIR/ci-results/dependency-origin.jsonl"
+        export CI_DEPENDENCY_CACHE_STATS="$CODEBUILD_SRC_DIR/ci-results/dependency-cache-stats.json"
+        export CI_DEPENDENCY_RECEIPT="$CODEBUILD_SRC_DIR/ci-results/dependency-requests.json"
+        if [[ "${CI_MODE:-}" != cleanup ]]; then export CI_CACHE_TRUSTED_DOCKER=1; fi
+        node "$recorder" native-worker -- bash /tmp/migrations-native-suite.sh
+        if [[ "${CI_DEPENDENCY_MODE:-}" == replay && ( ! -f "$CI_DEPENDENCY_ORIGIN_REPORT" || -s "$CI_DEPENDENCY_ORIGIN_REPORT" ) ]]; then
+          echo 'Strict AWS replay requires an available upstream request log with zero requests.' >&2
+          exit 1
         fi
 artifacts:
   base-directory: ci-results
@@ -100,4 +132,6 @@ artifacts:
     - '**/*.xml'
     - '**/summary.json'
     - 'dependency-requests.json'
+    - 'dependency-origin.jsonl'
+    - 'dependency-cache-stats.json'
   enable-symlinks: no

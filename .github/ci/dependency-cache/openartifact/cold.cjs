@@ -5,6 +5,8 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { fetchPublic, validateKey } = require('../proxy.cjs');
 
+const {isFreshEntry, MAX_RECEIPT_ENTRIES} = require('../receipts.cjs');
+
 async function openReadStore({ openReader, cold, reportMiss }) {
   let reader;
   try {
@@ -16,9 +18,11 @@ async function openReadStore({ openReader, cold, reportMiss }) {
   const entries = reader?.entries || [];
   const known = new Map(entries.map((entry) => [entry.key, entry]));
   return {
-    entries,
+    entries: cold ? entries.filter(entry => isFreshEntry(entry)) : entries,
     metrics: reader?.metrics,
     async resolve(key) {
+      const expected = known.get(key);
+      if (cold && expected && !isFreshEntry(expected)) return cold.resolve(key);
       if (reader) {
         try {
           return await reader.resolve(key);
@@ -29,7 +33,6 @@ async function openReadStore({ openReader, cold, reportMiss }) {
         }
       } else reportMiss(key);
       const item = await cold.resolve(key);
-      const expected = known.get(key);
       if (expected && (item?.digest !== expected.digest || item?.size !== expected.size))
         throw new Error('Public origin no longer matches the published dependency');
       return item;
@@ -48,13 +51,20 @@ async function openColdStore(
   const pending = new Map();
   let unreserved = maxBytes,
     closed = false;
+  const observations = new Map();
   const inflight = new Set();
   const metrics = { originLookups: 0, originPayloadBytes: 0 };
   return {
     metrics,
+    get observations() { return Array.from(observations.values()); },
     async resolve(key) {
       validateKey(key);
       if (closed) throw new Error('Cold dependency store closed');
+      // The protected publisher can resolve a path even when this job's transfer fails.
+      if (!observations.has(key) && observations.size >= MAX_RECEIPT_ENTRIES) throw new Error('Too many dependency requests');
+      const observation = observations.get(key) || {key};
+      observation.accessed = Date.now();
+      observations.set(key, observation);
       if (pending.has(key)) return pending.get(key);
       if (pending.size >= maxEntries) throw new Error('Cold dependency budget exhausted');
       const dest = path.join(dir, randomUUID());
@@ -72,6 +82,8 @@ async function openColdStore(
         try {
           metrics.originLookups++;
           const entry = await fetchArtifact(key, dest, { maxBytes: allowance });
+          if (entry) observation.digest = entry.digest;
+          else observation.missing = true;
           metrics.originPayloadBytes += entry?.size || 0;
           unreserved += allowance - (entry?.size || 0);
           return entry ? { ...entry, path: dest } : null;

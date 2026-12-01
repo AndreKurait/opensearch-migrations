@@ -2,6 +2,7 @@ name: Local integration checks
 on:
   workflow_call:
     inputs:
+      cache-only: {type: boolean, default: false}
       suite: {type: string, default: standard}
       source: {type: string, default: all}
       target: {type: string, default: all}
@@ -90,9 +91,11 @@ jobs:
       matrix: ${{ fromJSON(needs.select-tests.outputs.matrix) }}
     uses: ./.github/workflows/k8s-local-test.yml
     with:
+      cache-only: ${{ inputs.cache-only }}
       source-version: ${{ matrix.source }}
       target-version: ${{ matrix.target }}
       test-ids: ${{ matrix.ids }}
+      test-image-task: ${{ matrix.testImageTask || 'all' }}
       release-ref: ${{ needs.select-tests.outputs.release-ref }}
       release-repo: ${{ needs.select-tests.outputs.release-repo }}
       save-registry-cache: ${{ matrix.source == 'ES_7.10' && matrix.target == 'OS_3.1' }}
@@ -100,7 +103,9 @@ jobs:
   docker-compose-e2e-test:
     if: github.event_name != 'schedule' && inputs.suite != 'matrix' && (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
@@ -109,13 +114,15 @@ jobs:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
+            ${{ !inputs.cache-only && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443 download.elastic.co:443 artifacts.elastic.co:443' || '' }}
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
-            dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443
-            cdn.amazonlinux.com:443 mountpoint-s3-release.s3.amazonaws.com:443
-            maven.search-guard.com:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+            ${{ !inputs.cache-only && 'mountpoint-s3-release.s3.amazonaws.com:443' || '' }}
+            ${{ !inputs.cache-only && 'maven.search-guard.com:443' || '' }}
+            ${{ !inputs.cache-only && 'codeload.github.com:443 opensearch-benchmark-workloads.s3.amazonaws.com:443' || '' }}
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -141,35 +148,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Add the local integration test shell to PATH
+        run: echo "$GITHUB_WORKSPACE/.github/actions/local-build-cache" >> "$GITHUB_PATH"
       - uses: ./.github/actions/setup-env
         with:
           gradle-cache-enabled: true
           gradle-cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
           dependency-proxy-docker: 'true'
 
-      - name: Get registry cache key
-        id: registry-cache-key
-        if: vars.DEPENDENCY_PROXY_ENABLED != 'true'
-        # Must match k8s-local-test.yml, which saves the cache.
-        run: echo "key=local-integ-registry-cache-v1-$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: Restore registry cache
-        if: vars.DEPENDENCY_PROXY_ENABLED != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      - name: Configure on-demand BuildKit cache
+        if: inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true'
+        uses: ./.github/actions/local-build-cache
         with:
-          path: ${{ runner.temp }}/registry-cache
-          key: ${{ steps.registry-cache-key.outputs.key }}
+          cache-only: ${{ inputs.cache-only }}
+
       - name: Start registry cache
-        if: vars.DEPENDENCY_PROXY_ENABLED != 'true'
+        if: ${{ !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true' }}
         run: ./.github/scripts/registry-cache.sh start
 
       - name: Build Docker images
-        timeout-minutes: 30
+        shell: test-shell.sh {0}
+        # Cold object restores share the repository cache quota with the full matrix.
+        timeout-minutes: 120
         env:
           DOCKER_BUILD_RETRIES: 3
         run: ./buildImages/buildDockerImages.sh
 
+      - name: Publish BuildKit registry layers
+        if: >-
+          !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+          contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+        uses: ./.github/actions/publish-buildkit-cache
+
       - name: Docker compose up
+        shell: test-shell.sh {0}
         timeout-minutes: 10
         run: |
           KAFKA_TRAFFIC_TOPIC="logging-traffic-topic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
@@ -178,9 +191,22 @@ jobs:
           docker ps
 
       - name: Run E2E tests
+        shell: test-shell.sh {0}
         timeout-minutes: 15
         run: |
-          docker exec "$(docker ps --filter "name=migration-console" -q)" \
+          console=$(docker ps --filter "name=migration-console" -q)
+          benchmark_env=()
+          if [[ -n "${CI_DEPENDENCY_REGISTRY_ENDPOINT:-}" ]]; then
+            revision=fc64258a9b2ed2451423d7758ca1c5880626c520
+            archive="$RUNNER_TEMP/benchmark-workloads.tar.gz"
+            curl -fsS "${CI_DEPENDENCY_PROXY_URL%/}/benchmark/workloads/$revision.tar.gz" -o "$archive"
+            echo "7127ec3aeb6123f44b87319f54d3a83c1e129bb35198095bac44580099f3bf40  $archive" | sha256sum --check
+            docker exec "$console" mkdir -p /tmp/benchmark-workloads
+            docker exec -i "$console" tar xz -C /tmp/benchmark-workloads --strip-components=1 < "$archive"
+            docker exec -i "$console" python - /tmp/benchmark-workloads "http://$CI_DEPENDENCY_REGISTRY_ENDPOINT" < .github/ci/dependency-cache/prepare-benchmark.py
+            benchmark_env=(-e CI_BENCHMARK_WORKLOADS=/tmp/benchmark-workloads)
+          fi
+          docker exec "${benchmark_env[@]}" "$console" \
             pipenv run pytest /root/lib/integ_test/integ_test/replayer_tests.py --unique_id="testindex" -s \
               --junitxml=/tmp/replayer-tests.xml
 
@@ -205,5 +231,5 @@ jobs:
           path: logs/
           retention-days: 30
       - name: Stop registry cache
-        if: always() && vars.DEPENDENCY_PROXY_ENABLED != 'true'
+        if: always() && !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true'
         run: ./.github/scripts/registry-cache.sh stop

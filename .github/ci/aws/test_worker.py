@@ -3,12 +3,14 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from run import Worker, command, phase, release_bootstrap
-from suites import PRESETS, SNAPSHOT_BUCKET, byos_snapshot, fixture_uri
+from suites import PRESETS, SNAPSHOT_BUCKET, byos_snapshot, fixture_uri, nodepool
 from verification import junit
 
 
@@ -31,6 +33,38 @@ class TestCloudWorker(unittest.TestCase):
                 self.assertEqual((worker.classic, worker.nextgen), expected)
                 self.assertEqual(worker.results, self.temp / 'ci-results')
 
+    def test_cdc_aoss_provisions_test_endpoints_before_bootstrap_finishes(self):
+        worker = Worker('cdc-aoss', self.temp)
+        provisioned = Event()
+        endpoints = {'ClassicEndpoint': 'vpce-example'}
+
+        def bootstrap():
+            self.assertTrue(provisioned.wait(5), 'Test endpoints were not provisioned during bootstrap')
+
+        network = {'vpcId': 'vpc-test', 'subnetIds': ['subnet-test']}
+        expected = dict(network, clusterSecurityGroupId='sg-test')
+
+        def clusters(config):
+            self.assertEqual(config, expected)
+            provisioned.set()
+            return endpoints
+
+        with patch.object(worker, 'build'), patch.object(worker, 'pipenv'), \
+                patch.object(worker, 'bootstrap', side_effect=bootstrap), \
+                patch.object(worker, 'clusters', side_effect=clusters) as provision, \
+                patch.object(worker, 'configure_clusters') as configure, \
+                patch.object(worker, 'aws', side_effect=[
+                    {'cluster': {'status': 'CREATING', 'resourcesVpcConfig': network}},
+                    {'SecurityGroups': []},
+                    {'cluster': {'status': 'CREATING', 'resourcesVpcConfig': network}},
+                    {'SecurityGroups': [{'GroupId': 'sg-test'}]},
+                ]) as aws, patch('run.wait', return_value=SimpleNamespace(done=set())), \
+                patch('run.nodepools'):
+            worker.execute()
+        self.assertEqual(4, aws.call_count)
+        provision.assert_called_once_with(expected)
+        configure.assert_called_once_with(endpoints)
+
     def test_source_suites_prepare_only_the_production_bootstrap(self):
         for suite, release in [('eks', ''), ('cfn-create', ''), ('cfn-import', ''), ('cdc-k6', '3.4.2')]:
             with self.subTest(suite=suite, release=release), patch.dict(os.environ, CI_RELEASE_VERSION=release):
@@ -49,6 +83,12 @@ class TestCloudWorker(unittest.TestCase):
             'curl', '--fail', '--silent', '--show-error', '--location', '--output', worker.bootstrap_script,
             'https://github.com/opensearch-project/opensearch-migrations/releases/download/3.4.2/aws-bootstrap.sh',
         )
+
+    def test_published_release_uses_configured_dependency_proxy(self):
+        environment = dict(CI_RELEASE_VERSION='3.4.2', CI_DEPENDENCY_PROXY_URL='http://localhost:1234/')
+        with patch.dict(os.environ, environment), patch('run.command') as execute:
+            Worker('eks', self.temp).build()
+        self.assertEqual(execute.call_args.args[-1], 'http://localhost:1234/migration-release/3.4.2/aws-bootstrap.sh')
 
     def test_isolated_recovery_includes_both_clusters_and_the_external_vpc(self):
         worker = Worker('isolated', self.temp)
@@ -78,6 +118,25 @@ class TestCloudWorker(unittest.TestCase):
             legacy.assert_not_called()
             self.assertEqual(execute.call_args.args[:2], ('bash', worker.bootstrap_script))
             self.assertEqual(execute.call_args.kwargs['env']['ECR_MIRROR_PREFIX'], f'migration-ecr-{stage}-mirrors')
+
+    def test_cdc_bootstrap_applies_node_constraints_to_source_and_release_charts(self):
+        for suite in ('cdc', 'cdc-aoss'):
+            for release in ('', '3.4.2'):
+                with self.subTest(suite=suite, release=release), \
+                        patch.dict(os.environ, CI_RELEASE_VERSION=release, PATH='/bin'):
+                    worker = Worker(suite, self.temp)
+                    worker.bootstrap_script = self.temp / 'bootstrap.sh'
+                    exports = f'export MIGRATIONS_EKS_CLUSTER_NAME={worker.cluster}'
+                    with patch('run.release_bootstrap', return_value=worker.bootstrap_script), \
+                            patch('run.command') as execute, \
+                            patch.object(worker, 'outputs', return_value={'MigrationsExportString': exports}):
+                        worker.bootstrap()
+                    args = execute.call_args.args
+                    values = Path(args[args.index('--helm-values') + 1])
+                    self.assertEqual(
+                        json.loads(values.read_text()),
+                        {'workloadsNodePool': nodepool(suite == 'cdc-aoss')},
+                    )
 
     def test_new_release_bootstrap_supports_the_native_prefix_and_rejects_invalid_names(self):
         repo = Path(__file__).resolve().parents[3]
@@ -176,13 +235,13 @@ class TestCloudWorker(unittest.TestCase):
         self.assertEqual(aws.call_count, 1)
         build.assert_not_called()
 
-    def test_disabled_suites_are_rejected_before_worker_setup_and_cleanup_still_runs(self):
+    def test_snapshot_suites_are_disabled_and_support_cleanup(self):
         script = Path(__file__).parent / 'run.py'
         for suite in ['aoss', 'byos', 'aoss-vector', 'aoss-timeseries']:
             with self.subTest(suite=suite):
-                run = subprocess.run(['python3', script, suite], text=True, capture_output=True)
-                self.assertEqual(run.returncode, 2)
-                self.assertIn('temporarily disabled', run.stderr)
+                run = subprocess.run(['python3', script, suite, '--plan'], text=True, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertFalse(json.loads(run.stdout)['enabled'])
                 self.assertFalse((self.temp / 'ci-results').exists())
         with patch('run.Worker') as worker, patch('sys.argv', [str(script), 'cleanup']):
             with patch.dict(os.environ, CI_SUITE='aoss'):

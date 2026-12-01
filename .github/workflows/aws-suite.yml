@@ -1,6 +1,16 @@
 name: Run an AWS integration suite
 on:
   workflow_call:
+    outputs:
+      state:
+        description: Last reported CodeBuild worker state
+        value: ${{ jobs.watch-4.outputs.state || jobs.watch-3.outputs.state || jobs.watch-2.outputs.state || jobs.watch.outputs.state }}
+      receipt:
+        description: Whether the worker archive contains a dependency receipt
+        value: ${{ jobs.watch.outputs.receipt || jobs.watch-2.outputs.receipt || jobs.watch-3.outputs.receipt || jobs.watch-4.outputs.receipt }}
+      build-id:
+        description: AWS CodeBuild ID for dependency receipt publication
+        value: ${{ jobs.start.outputs.build-id }}
     secrets:
       AWS_CI_CONFIG: {required: true}
     inputs:
@@ -22,7 +32,7 @@ jobs:
       queue: max
     if: >-
       github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'issue_comment' ||
+      (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     environment: aws-ci
     runs-on: ubuntu-24.04
@@ -34,17 +44,16 @@ jobs:
       build-id: ${{ steps.start.outputs.build_id }}
     steps:
       # BEGIN generated network guard
-      - &network_1
-        name: Restrict runner and container egress
+      - name: Restrict runner and container egress
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            sts.us-west-2.amazonaws.com:443 sts.amazonaws.com:443 codebuild.us-west-2.amazonaws.com:443 ssm.us-west-2.amazonaws.com:443
-      - &enforce_unprivileged
-        name: Enforce Linux network policy before candidate checkout
+            sts.us-west-2.amazonaws.com:443 sts.amazonaws.com:443 codebuild.us-west-2.amazonaws.com:443 ssm.us-west-2.amazonaws.com:443 sts.ca-central-1.amazonaws.com:443 codebuild.ca-central-1.amazonaws.com:443 ssm.ca-central-1.amazonaws.com:443
+            servicequotas.us-west-2.amazonaws.com:443 ec2.us-west-2.amazonaws.com:443 servicequotas.ca-central-1.amazonaws.com:443 ec2.ca-central-1.amazonaws.com:443
+      - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
         env:
@@ -118,68 +127,3 @@ jobs:
       build-id: ${{ needs.start.outputs.build-id }}
       suite: ${{ inputs.suite }}
       cursor: ${{ needs.watch-3.outputs.cursor }}
-  outcome:
-    concurrency:
-      group: aws-integration-pr-status
-      queue: max
-    needs: [start, watch, watch-2, watch-3, watch-4]
-    if: >-
-      always() &&
-      github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'issue_comment' ||
-      github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      statuses: write
-    steps:
-      # BEGIN generated network guard
-      - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
-        with:
-          egress-policy: block
-          disable-telemetry: true
-          allowed-endpoints: >-
-            api.github.com:443 github.com:443 raw.githubusercontent.com:443
-      - *enforce_unprivileged
-      # END generated network guard
-
-      - if: inputs.pr != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - name: Record the final suite result
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ inputs.sha }}
-          SUITE: ${{ inputs.suite }}
-          PR: ${{ inputs.pr }}
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          state=failure
-          if jq -e 'all(.[]; .result == "success" or .result == "skipped") and any(.[]; .outputs.state == "SUCCEEDED")' <<< "$NEEDS" >/dev/null; then
-            state=success
-          fi
-          if [[ -n "$PR" ]]; then
-            python3 .github/ci/controller/status.py "$state"
-          fi
-          echo "**$SUITE** · \`$SHA\` · **$state**" >> "$GITHUB_STEP_SUMMARY"
-          test "$state" = success
-  publish-main-dependencies:
-    needs: [start, outcome]
-    if: >-
-      !cancelled() && vars.DEPENDENCY_PROXY_ENABLED == 'true' && inputs.pr == '' &&
-      inputs.ref == 'refs/heads/main' && github.ref == 'refs/heads/main' && needs.start.outputs.build-id != ''
-    runs-on: ubuntu-24.04
-    permissions: {actions: write}
-    steps:
-      # BEGIN generated network guard
-      - *network_1
-      - *enforce_unprivileged
-      # END generated network guard
-
-      - name: Dispatch the protected publisher for this main worker
-        env: {GH_TOKEN: '${{ github.token }}', BUILD_ID: '${{ needs.start.outputs.build-id }}', WORKER_SHA: '${{ inputs.sha }}'}
-        run: gh workflow run dependency-cache-sync.yml --ref main --repo "$GITHUB_REPOSITORY" -f "build=$BUILD_ID" -f "sha=$WORKER_SHA"

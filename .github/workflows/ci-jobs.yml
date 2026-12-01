@@ -1,6 +1,10 @@
 name: CI checks
 on:
   workflow_call:
+    inputs:
+      cache-only:
+        type: boolean
+        default: false
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -8,11 +12,11 @@ on:
 permissions: {contents: read, actions: read}
 
 env:
+  CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
   python-version: '3.11'
   java-version: '21'
   gradle-version: '8.12.1'
   node-version: '22.x'
-  gradle-test-parallelization: '30'
 
 jobs:
   gradle-extended-check:
@@ -35,10 +39,10 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-            azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443
-            mirror.gcr.io:443 storage.googleapis.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443' || '' }}
+            ${{ !inputs.cache-only && 'mirror.gcr.io:443 storage.googleapis.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443' || '' }}
       - &enforce_native
         name: Enforce Linux network policy before candidate checkout
         shell: bash
@@ -65,17 +69,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
+          ref: ${{ (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
       - name: Check out isolated test source
-        if: (vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ github.sha }}', path: candidate, persist-credentials: false}
       - uses: ./.github/actions/setup-env
         with:
           gradle-cache-enabled: true
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
       - name: Run repository checks in the isolated Linux worker
-        if: vars.DEPENDENCY_PROXY_ENABLED == 'true'
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true')
         working-directory: ${{ github.workspace }}
         env:
           CI_DEPENDENCY_TEST_SOURCE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('{0}/candidate', github.workspace) || github.workspace }}
@@ -83,7 +87,7 @@ jobs:
           OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
         run: .github/ci/dependency-cache/native-checks.sh gradle-extended "${TASK}"
       - name: Run Gradle Build
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
+        if: ${{ !(inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
         run: ./gradlew ${{matrix.tasks}}
         env:
           OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
@@ -100,12 +104,12 @@ jobs:
         env:
           POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
           GITHUB_META_TOKEN: ${{ github.token }}
-          PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443 repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
+          PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }} ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
         run: |
           set -euo pipefail
           guard="$RUNNER_TEMP/darwin_guard.py"
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
-          expected=6b1d48800d113dbe6d50a86074c7d8d898babc4b40e0a7361a9bec15969543f9
+          expected=581fa7da5f9265e38b8211c4e3a20641b1401a8c934578ca6a3098435f7fcb8c
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           /usr/bin/python3 "$guard" install
       # END generated network guard
@@ -147,28 +151,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
+          ref: ${{ (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
       - name: Check out isolated test source
-        if: (vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ github.sha }}', path: candidate, persist-credentials: false}
       - uses: ./.github/actions/setup-env
         with:
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
           java-required: 'false'
       - name: Run repository checks in the isolated Linux worker
-        if: vars.DEPENDENCY_PROXY_ENABLED == 'true'
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true')
         working-directory: ${{ github.workspace }}
         env:
           CI_DEPENDENCY_TEST_SOURCE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('{0}/candidate', github.workspace) || github.workspace }}
         run: .github/ci/dependency-cache/native-checks.sh python-lint
       - name: Install dependencies
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
+        if: ${{ !(inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install flake8
       - name: Analysing the code with flake8
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
+        if: ${{ !(inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
         run: |
           flake8 $(git ls-files '*.py')
 
@@ -194,20 +198,20 @@ jobs:
         working-directory: ${{ env.WORKING_DIR }}
     steps:
       # BEGIN generated network guard
-      - &network_2
-        name: Restrict runner and container egress
+      - name: Restrict runner and container egress
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
-            dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443
-            codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 keybase.io:443
-            azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+            codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 ingest.codecov.io:443 keybase.io:443
+            ${{ !inputs.cache-only && 'azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443' || '' }}
+            ${{ !inputs.cache-only && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443' || '' }}
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/'))
@@ -221,22 +225,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/')) && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
+          ref: ${{ ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/')) && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
       - name: Check out isolated test source
-        if: (vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/')) && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/')) && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ github.sha }}', path: candidate, persist-credentials: false}
       - uses: ./.github/actions/setup-env
         with:
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
           dependency-proxy-docker: ${{ startsWith(matrix.py-project, 'migrationConsole/') }}
-          java-required: 'false'
+          java-required: ${{ matrix.py-project == 'migrationConsole/lib/console_link' }}
 
       # Set up Kind cluster for workflow integration tests (only for console_link project)
+      - name: Restore verified kind and kubectl for the cluster action
+        if: matrix.py-project == 'migrationConsole/lib/console_link' && env.CI_DEPENDENCY_PROXY_URL != ''
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/restore-kind-action-tools.sh v0.33.0
       - name: Set up Kind cluster
         if: matrix.py-project == 'migrationConsole/lib/console_link'
         uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
         with:
+          version: v0.33.0
+          kubectl_version: v1.37.1
           cluster_name: console-link-test
 
       - name: Configure dependency proxy for kind workloads
@@ -257,7 +267,7 @@ jobs:
         run: ./scripts/setupWorkflowTestCluster.sh
 
       - name: Run repository checks in the isolated Linux worker
-        if: vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/')
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/')
         id: isolated_check
         working-directory: ${{ github.workspace }}
         env:
@@ -266,14 +276,14 @@ jobs:
           CI_HERMETIC_OUTPUT_DIR: ${{ runner.temp }}/hermetic-report
         run: .github/ci/dependency-cache/native-checks.sh python-tests
       - name: Install dependencies (Pipfile)
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/')) }}
+        if: ${{ !((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/')) }}
         run: |
           python3 -m pip install pipenv==2026.5.0
           pipenv install --deploy --dev
           pipenv graph
 
       - name: Run tests (Pipfile)
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/')) }}
+        if: ${{ !((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/')) }}
         run: |
           pipenv run test
           pipenv run coverage xml
@@ -283,13 +293,13 @@ jobs:
           PY_PROJECT: ${{ matrix.py-project }}
         run: echo "SANITIZED_PY_PROJECT=${PY_PROJECT//\//-}" >> $GITHUB_ENV
       - name: Upload coverage to Codecov
-        if: always() && env.HAS_CODECOV_TOKEN == 'true' && (vars.DEPENDENCY_PROXY_ENABLED != 'true' || startsWith(matrix.py-project, 'migrationConsole/') || steps.isolated_check.outcome == 'success')
+        if: always() && !inputs.cache-only && env.HAS_CODECOV_TOKEN == 'true' && (vars.DEPENDENCY_PROXY_ENABLED != 'true' || startsWith(matrix.py-project, 'migrationConsole/') || steps.isolated_check.outcome == 'success')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           fail_ci_if_error: true
           flags: python
-          files: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/')) && format('{0}/hermetic-report/coverage.xml', runner.temp) || '' }}
-          disable_search: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/') }}
+          files: ${{ ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/')) && format('{0}/hermetic-report/coverage.xml', runner.temp) || '' }}
+          disable_search: ${{ (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && !startsWith(matrix.py-project, 'migrationConsole/') }}
           skip_validation: true
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
@@ -371,48 +381,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
+          ref: ${{ (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
       - name: Check out isolated test source
-        if: (vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ github.sha }}', path: candidate, persist-credentials: false}
       - uses: ./.github/actions/setup-env
         with:
           gradle-cache-enabled: true
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
       - name: Run repository checks in the isolated Linux worker
-        if: vars.DEPENDENCY_PROXY_ENABLED == 'true'
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true')
         working-directory: ${{ github.workspace }}
         env:
           CI_DEPENDENCY_TEST_SOURCE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('{0}/candidate', github.workspace) || github.workspace }}
         run: .github/ci/dependency-cache/native-checks.sh gradle-repositories
       - name: Test dependency repository routing
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
+        if: ${{ !(inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') }}
         run: python3 -m unittest discover -s gradle/tests -v
-
-  generate-test-matrix:
-    if: *run_ci
-    runs-on: ubuntu-22.04
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      # BEGIN generated network guard
-      - *network_3
-      - *enforce_unprivileged
-      # END generated network guard
-
-      - id: set-matrix
-        run: |
-          # Generate a JSON array from 0 to gradle-test-parallelization-1
-          indices=()
-          for i in $(seq 0 $((${{ env.gradle-test-parallelization }}-1))); do
-            indices+=($i)
-          done
-          echo "matrix=$(IFS=,; echo "[${indices[*]}]")" >> $GITHUB_OUTPUT
 
   seed-gradle-test-docker-cache:
     if: >-
-      vars.DEPENDENCY_PROXY_ENABLED != 'true' &&
+      !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true' &&
       (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     strategy:
@@ -433,7 +423,7 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
+            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -460,18 +450,20 @@ jobs:
         run: .github/scripts/seed-gradle-test-docker-cache.sh "${{ matrix.image_list }}"
 
   gradle-tests:
-    needs: [generate-test-matrix, seed-gradle-test-docker-cache]
+    needs: seed-gradle-test-docker-cache
     if: >-
-      !cancelled() && needs.generate-test-matrix.result == 'success' &&
+      !cancelled() &&
+      (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch') &&
       (needs.seed-gradle-test-docker-cache.result == 'success' ||
-      (vars.DEPENDENCY_PROXY_ENABLED == 'true' && needs.seed-gradle-test-docker-cache.result == 'skipped'))
+      ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && needs.seed-gradle-test-docker-cache.result == 'skipped'))
     permissions: {contents: read, actions: read}
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        index: ${{ fromJson(needs.generate-test-matrix.outputs.matrix) }}
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
     env:
+      CI_GRADLE_STRIPE: ${{ matrix.index }}
       # The secrets context is unavailable in a step `if`, so gate on this instead.
       HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
@@ -482,12 +474,13 @@ jobs:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
+            ${{ !inputs.cache-only && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443 download.elastic.co:443 artifacts.elastic.co:443' || '' }}
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
-            dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443
-            codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 keybase.io:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+            codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 ingest.codecov.io:443 keybase.io:443
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -504,7 +497,7 @@ jobs:
         with:
           gradle-cache-enabled: true
           gradle-cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
           dependency-proxy-docker: 'true'
       - name: Free disk space
         run: |
@@ -512,24 +505,25 @@ jobs:
           sudo docker system prune -af
           df -h
       - name: Restore Gradle test infrastructure Docker cache
-        if: vars.DEPENDENCY_PROXY_ENABLED != 'true'
+        if: ${{ !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true' }}
         uses: AndreKurait/docker-cache@7a3887908bdb97935395833df69b060cfcca0f7f # 0.7.0
         with:
           key: gradle-test-docker-${{ runner.os }}-infrastructure-${{ hashFiles('.github/gradle-test-images/infrastructure.txt') }}
           read-only: true
       - name: Restore Gradle test search Docker cache
-        if: vars.DEPENDENCY_PROXY_ENABLED != 'true'
+        if: ${{ !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true' }}
         uses: AndreKurait/docker-cache@7a3887908bdb97935395833df69b060cfcca0f7f # 0.7.0
         with:
           key: gradle-test-docker-${{ runner.os }}-search-${{ hashFiles('.github/gradle-test-images/search.txt') }}
           read-only: true
 
       - name: Run Gradle tests with striping
+        id: gradle_tests
         run: |
           MAX_WORKERS=$(( $(nproc) - 1 ))
           ./gradlew allTests mergeJacocoReports \
           --max-workers $MAX_WORKERS \
-          -Dtest.striping.total=${{ env.gradle-test-parallelization }} \
+          -Dtest.striping.total=${{ strategy.job-total }} \
           -Dtest.striping.index=${{ matrix.index }} \
           -x spotlessCheck --stacktrace --continue
         env:
@@ -559,9 +553,11 @@ jobs:
           name: test-reports-gradle-tests-stripe-${{ matrix.index }}
           path: |
             **/build/reports/tests/
+            **/build/test-results/**/TEST-*.xml
 
       - name: Upload coverage to Codecov
-        if: always() && env.HAS_CODECOV_TOKEN == 'true'
+        if: always() && !inputs.cache-only && env.HAS_CODECOV_TOKEN == 'true' && contains(fromJSON('["success","failure"]'), steps.gradle_tests.outcome)
+        timeout-minutes: 10
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           fail_ci_if_error: true
@@ -601,7 +597,19 @@ jobs:
         working-directory: ${{ matrix.npm-project }}
     steps:
       # BEGIN generated network guard
-      - *network_2
+      - name: Restrict runner and container egress
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: block
+          disable-telemetry: true
+          allowed-endpoints: >-
+            api.github.com:443 github.com:443 raw.githubusercontent.com:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+            codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 ingest.codecov.io:443 keybase.io:443
+            ${{ !inputs.cache-only && 'azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443' || '' }}
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs')
@@ -615,18 +623,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
+          ref: ${{ ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs') && (github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha) || github.sha }}
       - name: Check out isolated test source
-        if: (vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ github.sha }}', path: candidate, persist-credentials: false}
       - uses: ./.github/actions/setup-env
         with:
-          dependency-proxy-enabled: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
           dependency-proxy-docker: ${{ matrix.npm-project == './orchestrationSpecs' }}
           java-required: 'false'
       - name: Run repository checks in the isolated Linux worker
-        if: vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs'
+        if: (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs'
         id: isolated_check
         working-directory: ${{ github.workspace }}
         env:
@@ -635,22 +643,22 @@ jobs:
           CI_HERMETIC_OUTPUT_DIR: ${{ runner.temp }}/hermetic-report
         run: .github/ci/dependency-cache/native-checks.sh node-tests
       - name: Install NPM dependencies
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs') }}
+        if: ${{ !((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs') }}
         run: npm ci
       - name: Run CDK Jest Tests (using mocked images)
-        if: ${{ !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs') }}
+        if: ${{ !((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs') }}
         run: npm run test
       - name: Run orchestration CRD integration tests
         if: matrix.npm-project == './orchestrationSpecs'
         run: npm run test:integ:crds
       - name: Upload coverage to Codecov
-        if: always() && env.HAS_CODECOV_TOKEN == 'true' && (vars.DEPENDENCY_PROXY_ENABLED != 'true' || matrix.npm-project == './orchestrationSpecs' || steps.isolated_check.outcome == 'success')
+        if: always() && !inputs.cache-only && env.HAS_CODECOV_TOKEN == 'true' && (vars.DEPENDENCY_PROXY_ENABLED != 'true' || matrix.npm-project == './orchestrationSpecs' || steps.isolated_check.outcome == 'success')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           fail_ci_if_error: true
           flags: node
-          files: ${{ (vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs') && format('{0}/hermetic-report/lcov.info', runner.temp) || '' }}
-          disable_search: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs' }}
+          files: ${{ ((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs') && format('{0}/hermetic-report/lcov.info', runner.temp) || '' }}
+          disable_search: ${{ (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && matrix.npm-project != './orchestrationSpecs' }}
           skip_validation: true
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
@@ -668,10 +676,10 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-            auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
-            dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -683,14 +691,26 @@ jobs:
       # END generated network guard
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-env
+        with:
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-docker: 'true'
+          java-required: 'false'
+      - name: Restore verified kind and kubectl for the cluster action
+        if: env.CI_DEPENDENCY_PROXY_URL != ''
+        run: bash .github/scripts/restore-kind-action-tools.sh v0.31.0
       - name: Set up kind cluster
         uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
         with:
           version: v0.31.0
           cluster_name: mountable-transforms
-          node_image: kindest/node:v1.35.1
+          node_image: kindest/node:v1.35.1@sha256:05d7bcdefbda08b4e038f644c4df690cdac3fba8b06f8289f30e10026720a1ab
+          kubectl_version: v1.37.1
           config: deployment/k8s/tests/kindImageVolumeConfig.yaml
           wait: 120s
+      - name: Configure dependency proxy for kind workloads
+        if: env.CI_DEPENDENCY_REGISTRY_ENDPOINT != ''
+        run: .github/scripts/registry-cache.sh configure-kind mountable-transforms
       - name: Run mountable transforms image volume smoke test
         env:
           KIND_CLUSTER_NAME: mountable-transforms
@@ -740,7 +760,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       # BEGIN generated network guard
-      - &network_8
+      - &network_9
         name: Restrict runner and container egress
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
@@ -748,41 +768,33 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            registry.terraform.io:443 releases.hashicorp.com:443 releases.hashicorp.com:80 registry.opentofu.org:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'registry.terraform.io:443 releases.hashicorp.com:443 releases.hashicorp.com:80 registry.opentofu.org:443' || '' }}
       - *enforce_unprivileged
       # END generated network guard
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - uses: ./.github/actions/terraform-test
         with:
-          terraform_wrapper: false
-      - name: terraform test (GCP module)
-        # Plan-time tests only; no cloud credentials required.
-        working-directory: deployment/terraform/gcp
-        run: |
-          terraform init -backend=false
-          terraform test
+          module: deployment/terraform/gcp
+          report-name: terraform-test-gcp
+          cache-only: ${{ inputs.cache-only }}
 
   aws-terraform-test:
     if: *run_ci
     runs-on: ubuntu-22.04
     steps:
       # BEGIN generated network guard
-      - *network_8
+      - *network_9
       - *enforce_unprivileged
       # END generated network guard
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - uses: ./.github/actions/terraform-test
         with:
-          terraform_wrapper: false
-      - name: terraform test (AWS module)
-        # Plan-time tests only; no cloud credentials required.
-        working-directory: deployment/terraform/aws
-        run: |
-          terraform init -backend=false
-          terraform test
+          module: deployment/terraform/aws
+          report-name: terraform-test-aws
+          cache-only: ${{ inputs.cache-only }}
 
   codeql-analyze:
     if: *run_ci
@@ -808,7 +820,7 @@ jobs:
         allowed-endpoints: >-
           api.github.com:443 github.com:443 raw.githubusercontent.com:443
           objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-          repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
+          repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
           binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443
     - *enforce_unprivileged
     # END generated network guard
@@ -835,10 +847,10 @@ jobs:
         disable-telemetry: true
         allowed-endpoints: >-
           api.github.com:443 github.com:443 raw.githubusercontent.com:443
-          objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-          repo.maven.apache.org:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-          binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443
-          auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
+          ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+          ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+          ${{ !inputs.cache-only && 'binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443' || '' }}
+          ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
     - *enforce_native
     - name: Require isolated execution for external fork code
       if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -849,6 +861,13 @@ jobs:
         exit 1
     # END generated network guard
 
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: ./.github/actions/setup-env
+      with:
+        gradle-cache-enabled: true
+        dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+        dependency-proxy-docker: 'true'
+        java-required: 'false'
     - name: Start loopback SonarQube after applying the host firewall
       shell: bash
       run: |
@@ -862,10 +881,6 @@ jobs:
         done
         docker logs ci-sonarqube >&2
         exit 1
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: ./.github/actions/setup-env
-      with:
-        gradle-cache-enabled: true
     - name: Cache SonarQube Scanner
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
       with:
@@ -895,7 +910,7 @@ jobs:
         # Maven Central mirrors the SonarSource scanner releases and has been
         # reliable from GitHub-hosted runners; binaries.sonarsource.com has
         # started returning 403 from some egress IPs.
-        SCANNER_URL="https://repo1.maven.org/maven2/org/sonarsource/scanner/cli/sonar-scanner-cli/${SCANNER_VERSION}/${SCANNER_ZIP}"
+        SCANNER_URL="${MAVEN_REPOSITORY_URL:-https://repo1.maven.org/maven2/}org/sonarsource/scanner/cli/sonar-scanner-cli/${SCANNER_VERSION}/${SCANNER_ZIP}"
         SCANNER_SHA256="bb8f709f9cb73352f8d1260a3b3c506c0f41146754bc630762c126d795499d0b"
 
         # Retry on transient failures (CDN flakes, partial downloads).

@@ -9,7 +9,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { setTimeout: sleep } = require('node:timers/promises');
 
-const DEFAULT_BYTES = 30_000_000_000;
+const DEFAULT_BYTES = 85_000_000_000;
 const PREFIX = 'migrations-public-deps-v1-';
 const INDEX = `${PREFIX}index-`;
 const STAGING = '.migrations-public-dependency-cache-v1';
@@ -29,16 +29,16 @@ const blobKey = id => `${PREFIX}blob-${id}`;
 const missingCache = message => Object.assign(new Error(message), { code: 'CACHE_MISS' });
 
 function prepareEntry(entry) {
-  const { key, size, accessed, type } = entry;
+  const { key, size, accessed, type, verifiedAt = accessed } = entry;
   if (typeof key !== 'string' || !key || typeof type !== 'string' || !Number.isSafeInteger(size) || size < 0 ||
-      !Number.isSafeInteger(accessed) || accessed < 0) throw new Error('Invalid dependency catalog entry');
+      !Number.isSafeInteger(accessed) || accessed < 0 || !Number.isSafeInteger(verifiedAt) || verifiedAt < 0) throw new Error('Invalid dependency catalog entry');
   if (entry.missing === true) {
     if (entry.digest !== null || size !== 0 || type !== '') throw new Error(`Invalid missing dependency ${key}`);
-    return { key, size, accessed, type, digest: null, missing: true };
+    return { key, size, accessed, verifiedAt, type, digest: null, missing: true };
   }
   const digest = typeof entry.digest === 'string' && entry.digest.replace(/^sha256:/, '');
   if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error(`Invalid SHA-256 for ${key}`);
-  return { key, digest, size, type, accessed };
+  return { key, digest, size, type, accessed, verifiedAt };
 }
 
 function selectRecent(entries, maxBytes = DEFAULT_BYTES) {
@@ -67,7 +67,7 @@ function selectRecent(entries, maxBytes = DEFAULT_BYTES) {
 
 // Group small files by digest prefix, so normal catalog churn only affects that prefix's packs.
 // The pack is concatenated bytes with a digest and length table authenticated by the index.
-function layout(entries) {
+function layout(entries, individual = false) {
   const unique = new Map();
   for (const entry of entries) if (!entry.missing && !unique.has(entry.digest)) unique.set(entry.digest, entry);
   const blobs = [];
@@ -88,6 +88,11 @@ function layout(entries) {
     bytes = 0;
   }
   for (const entry of [...unique.values()].sort((a, b) => byName(a.digest, b.digest))) {
+    if (individual) {
+      locations.set(entry.digest, { id: `object-${entry.digest}`, offset: 0 });
+      blobs.push({ id: `object-${entry.digest}`, size: entry.size, members: [entry] });
+      continue;
+    }
     const prev = group[0];
     if (prev && (prev.digest.slice(0, 2) !== entry.digest.slice(0, 2) || bytes + entry.size > PACK_BYTES ||
         group.length === PACK_MEMBERS || entry.size > SMALL_BYTES)) finish();
@@ -133,7 +138,8 @@ function budget(name, fallback) {
 function toolkitStore(toolkit, options = {}) {
   const read = options.read || paced(READ_RATE, budget('DEPENDENCY_CACHE_READER_JOBS', 48));
   const publishRead = options.read || paced(PUBLISH_LOOKUP_RATE, budget('DEPENDENCY_CACHE_WRITER_JOBS', 1));
-  const write = options.write || paced(180, budget('DEPENDENCY_CACHE_WRITER_JOBS', 1));
+  // Each v2 cache upload uses separate create and finalize write requests.
+  const write = options.write || paced(75, budget('DEPENDENCY_CACHE_WRITER_JOBS', 1));
   const restore = (file, key, prefixes = [], lookupOnly = false, bounds = {}) =>
     read(() => toolkit.restoreCache([file], key, prefixes, { lookupOnly, ...bounds }));
   const publicationRestore = (file, key, prefixes = [], lookupOnly = false, bounds = {}) =>
@@ -148,7 +154,9 @@ function toolkitStore(toolkit, options = {}) {
       } catch (e) { error = e; }
       // A competing writer or a lost finalize response can leave a usable immutable entry.
       if (await exists(file, key)) return;
-      if (attempt < 2) await (options.delay || sleep)(1000 * (attempt + 1));
+      // The toolkit collapses reserve throttling and competing writes into the same -1.
+      // Once the exact key lookup misses, wait out a complete rate-limit window.
+      if (attempt < 2) await (options.delay || sleep)(61_000 * (attempt + 1));
     }
     throw new Error(`GitHub cache publication failed for ${key}`, { cause: error });
   }
@@ -203,13 +211,37 @@ async function discoverPublicIndex({ repository, branch, token, request = fetch 
   return index.key;
 }
 
+async function inventoryBlobs(token, versionFor, list = require('./cache-metadata.cjs').listMainCaches) {
+  const branch = 'refs/heads/main';
+  const prefix = `${PREFIX}blob-`;
+  const found = new Set();
+  let pages = 0;
+  try {
+    for (let page = 1; page <= 100; page++) {
+      const rows = await list({repository: 'AndreKurait/opensearch-migrations', prefix, branch, token, page});
+      pages++;
+      for (const row of rows) {
+        if (row.ref !== branch || typeof row.key !== 'string' || !row.key.startsWith(prefix)) continue;
+        const id = row.key.slice(prefix.length);
+        if (!/^(object|pack)-[a-f0-9]{64}$/.test(id)) continue;
+        if (row.version === versionFor([relativeBlobPath(id)])) found.add(row.key);
+      }
+      if (rows.length < 100) break;
+    }
+  } catch {
+    console.log('Cache inventory incomplete. Checking remaining objects by exact key and version.');
+  }
+  console.log(`Verified ${found.size} base-branch cache object versions across ${pages} inventory pages.`);
+  return found;
+}
+
 function createStore(toolkit, options = {}) {
   const store = toolkitStore(toolkit, options);
-  async function publish({ entries, materialize, generation, maxBytes = DEFAULT_BYTES }) {
+  async function publish({ entries, materialize, generation, inventory, maxBytes = DEFAULT_BYTES }) {
     if (typeof generation !== 'string' || !/^[0-9]{1,40}$/.test(generation)) throw new Error('Invalid cache generation');
     const chosen = selectRecent(entries, maxBytes);
-    const { blobs } = layout(chosen);
-    const index = JSON.stringify({ version: 1, generation, entries: chosen });
+    const { blobs } = layout(chosen, true);
+    const index = JSON.stringify({ version: 2, generation, entries: chosen });
     const indexDigest = hash(index);
     const indexKey = `${INDEX}${generation}-${indexDigest}`;
     const temp = await stageDirectory(true);
@@ -227,7 +259,7 @@ function createStore(toolkit, options = {}) {
           const blob = blobs[next++];
           const file = relativeBlobPath(blob.id);
           try {
-            if (await store.exists(file, blobKey(blob.id))) continue;
+            if (inventory?.has(blobKey(blob.id)) || await store.exists(file, blobKey(blob.id))) continue;
             await fs.rm(file, { force: true });
             await makeBlob(blob, file, materialize, temp);
             await store.save(file, blobKey(blob.id));
@@ -250,6 +282,7 @@ function createStore(toolkit, options = {}) {
   async function openReader({ indexKey } = {}) {
     const temp = await stageDirectory();
     let index;
+    let restoredIndexKey;
     try {
       const destination = path.join(temp, 'index.json');
       if (indexKey && !validIndexKey(indexKey)) throw new Error('Invalid base branch dependency index key');
@@ -257,18 +290,19 @@ function createStore(toolkit, options = {}) {
       if (!validIndexKey(key) || (indexKey && key !== indexKey)) throw missingCache('No verified dependency index accessible to this pull request; run the trusted cache publisher');
       const data = await fs.readFile(destination, 'utf8');
       index = JSON.parse(data);
-      if (index.version !== 1 || key !== `${INDEX}${index.generation}-${hash(data)}` || !Array.isArray(index.entries)) {
+      if (![1, 2].includes(index.version) || key !== `${INDEX}${index.generation}-${hash(data)}` || !Array.isArray(index.entries)) {
         throw new Error(`Invalid dependency cache index ${key}`);
       }
+      restoredIndexKey = key;
       index.entries = index.entries.map(prepareEntry);
     } catch (error) {
       await fs.rm(temp, { recursive: true, force: true });
       throw error;
     }
-    const entries = new Map(index.entries.map(e => [e.key, e]));
-    const { blobs, locations } = layout(index.entries);
+    const entries = manifestLookup(index.entries);
+    const { blobs, locations } = layout(index.entries, index.version === 2);
     const blobMap = new Map(blobs.map(blob => [blob.id, blob]));
-    const metrics = { archiveTransfers: 0, archivePayloadBytes: 0 };
+    const metrics = { indexKey: restoredIndexKey, archiveTransfers: 0, archivePayloadBytes: 0, catalogObjects: locations.size, restoredObjects: 0 };
     const pending = new Map();
     const limit = limiter(4);
     let closed = false;
@@ -283,6 +317,8 @@ function createStore(toolkit, options = {}) {
         if (!stat.isFile() || stat.size !== blob.size) throw new Error(`Invalid dependency cache blob length for ${blob.id}`);
         metrics.archiveTransfers++;
         metrics.archivePayloadBytes += stat.size;
+        metrics.restoredObjects += blob.members.length;
+        if (process.env.GITHUB_ACTIONS === 'true') console.log(`Dependency cache transfer ${JSON.stringify({archive: blob.id, bytes: stat.size, digests: blob.members.map(entry => entry.digest)})}`);
         for (const entry of blob.members) {
           const out = path.join(temp, entry.digest);
           if (blob.members.length === 1) {
@@ -307,7 +343,7 @@ function createStore(toolkit, options = {}) {
     return {
       generation: index.generation,
       metrics,
-      entries: [...entries.values()].map(entry => ({...entry})),
+      entries: [...entries].map(([key, entry]) => ({...entry, key})),
       async resolve(key) {
         if (closed) throw new Error('Dependency cache reader is closed');
         const entry = entries.get(key);
@@ -332,6 +368,20 @@ function createStore(toolkit, options = {}) {
 }
 
 let toolkitPromise;
+// Docker resolves a mutable tag and then requests those same bytes by digest.
+// Keep the original published row so each storage backend verifies its own key.
+function manifestLookup(rows) {
+  const entries = new Map(rows.map(row => [row.key, row]));
+  for (const row of rows) {
+    if (row.missing || !row.key.startsWith('/v2/')) continue;
+    const tag = /^(\/v2\/.+\/manifests\/)[\w][\w.-]{0,127}$/.exec(row.key);
+    if (!tag) continue;
+    const alias = `${tag[1]}sha256:${row.digest}`;
+    if (!entries.has(alias)) entries.set(alias, row);
+  }
+  return entries;
+}
+
 async function loadToolkit() {
   // The toolkit includes the compressor in its cache version. Force both Linux runners to
   // use zstd so a publisher falling back to gzip cannot apparently succeed with an unreadable index.
@@ -350,7 +400,7 @@ async function storeForRunner() {
   return defaultStore;
 }
 module.exports = {
-  createStore, selectRecent, loadToolkit, discoverPublicIndex,
+  createStore, selectRecent, loadToolkit, discoverPublicIndex, manifestLookup, inventoryBlobs,
   publish: async options => (await storeForRunner()).publish(options),
   openReader: async ({ indexKey } = {}) => {
     if (!indexKey && process.env.GITHUB_ACTIONS === 'true') {

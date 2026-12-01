@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { readModel, nativePath } = require('./transport.cjs');
+const { openPackageTransport, readModel, nativePath } = require('./transport.cjs');
 const { validateRows } = require('./stack.cjs');
 const { openColdStore, openReadStore } = require('./cold.cjs');
 
@@ -45,7 +45,8 @@ test('derive OpenArtifact cache metadata directly from published main paths, inc
     missing: true,
   };
   const oci = { ...sample, key: '/v2/dockerhub/hello-world/manifests/latest' };
-  const artifacts = readModel([sample, missing, oci, { ...sample, key: '/raw/gradle/dist.zip' }]);
+  const artifacts = readModel([sample, missing, oci, { ...sample, key: '/raw/gradle/dist.zip' },
+    { ...sample, key: '/future-tool/1/package' }, { ...sample, key: '/v2/future-registry/image/manifests/latest' }]);
   assert.deepEqual(
     artifacts.snapshot.map((row) => row.repo),
     ['maven-central', 'maven-central', 'maven-plugins', 'dockerhub'],
@@ -82,9 +83,41 @@ test('unpublished public dependencies coalesce, are bounded and disappear with t
   const items = await Promise.all([cold.resolve(key), cold.resolve(key)]);
   assert.deepEqual(items[0], items[1]);
   assert.equal(calls, 1);
+  assert.equal(cold.observations.length, 1);
+  assert.equal(cold.observations[0].key, key);
+  assert.equal(cold.observations[0].digest, items[0].digest);
   await assert.rejects(cold.resolve('/maven/too-big'), /oversize/);
   await cold.resolve('/maven/example/b.jar');
   await assert.rejects(cold.resolve('/maven/example/c.jar'), /budget/);
+  const unresolved = cold.observations.filter(row => !row.digest && !row.missing);
+  assert.deepEqual(unresolved.map(row => row.key), ['/maven/too-big', '/maven/example/c.jar']);
   await cold.close();
   await assert.rejects(fs.stat(items[0].path), { code: 'ENOENT' });
+});
+
+test('non-native requests and unpublished strict misses never start Docker services', async () => {
+  for (const mode of ['record', 'read']) {
+    const transport = await openPackageTransport({mode, reader: {entries: []}});
+    assert.equal(await transport.handle({}, {}, '/pypi/simple/build'), false);
+    if (mode === 'read') await assert.rejects(transport.handle({}, {}, '/maven/missing.pom'), {code: 'CACHE_MISS'});
+    assert.deepEqual(await transport.observations(), []);
+    assert.equal(transport.metrics, undefined);
+    await transport.close();
+  }
+});
+
+test('expired metadata and negative results refresh independently of recent reads while strict replay remains offline', async () => {
+  const now = Date.now();
+  for (const [missing, age] of [[true, 61_000], [false, 301_000]]) {
+    const key = '/npm/example';
+    const old = {key, missing, accessed: now, verifiedAt: now - age};
+    const fresh = {digest: 'b'.repeat(64), size: 12};
+    const reader = {entries: [old], resolve: async () => old};
+    const options = {openReader: async () => reader, reportMiss() {}};
+    const normal = await openReadStore({...options, cold: {resolve: async () => fresh}});
+    assert.deepEqual(normal.entries, []);
+    assert.deepEqual(await normal.resolve(key), fresh);
+    const strict = await openReadStore({...options, cold: null});
+    assert.deepEqual(await strict.resolve(key), old);
+  }
 });

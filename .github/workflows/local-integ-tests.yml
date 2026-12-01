@@ -14,6 +14,10 @@ on:
     - cron: '47 */6 * * *'   # Release candidate canaries
   workflow_dispatch:
     inputs:
+      cache-only:
+        type: boolean
+        default: true
+        description: Require dependency broker reads from the published cache
       suite:
         type: choice
         options: [standard, matrix]
@@ -36,7 +40,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.schedule || github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.schedule || github.event_name }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The caller grants cache writes only to a main job on a recording trigger.
@@ -44,17 +48,18 @@ cache-mode: read
 
 jobs:
   checks:
-    if: github.ref != 'refs/heads/main' || !contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    if: (github.event_name == 'workflow_dispatch' && inputs.cache-only) || github.ref != 'refs/heads/main' || !contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
     cache-mode: read
     uses: ./.github/workflows/local-integ-jobs.yml
     with:
+      cache-only: ${{ github.event_name == 'workflow_dispatch' && inputs.cache-only }}
       suite: ${{ inputs.suite || 'standard' }}
       source: ${{ inputs.source || 'all' }}
       target: ${{ inputs.target || 'all' }}
       test-ids: ${{ inputs.test-ids || '' }}
 
   main:
-    if: github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    if: github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.cache-only) && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
     cache-mode: write
     uses: ./.github/workflows/local-integ-jobs.yml
     with:

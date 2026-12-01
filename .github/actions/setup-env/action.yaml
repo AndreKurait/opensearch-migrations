@@ -32,21 +32,19 @@ runs:
       with:
         node-version: 22.x
 
-    - name: Install dependency cache toolkit
+    - uses: ./.github/actions/install-dependency-toolkit
       if: inputs.dependency-proxy-enabled == 'true'
-      shell: bash
-      working-directory: ${{ github.workspace }}
-      run: npm ci --prefix .github/ci/dependency-cache --ignore-scripts --no-audit --no-fund
 
     - name: Start dependency cache
       if: inputs.dependency-proxy-enabled == 'true'
       uses: ./.github/actions/dependency-cache
       env:
+        CI_SERVICE_IMAGE_CACHE_KEY: dependency-service-images-v1-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/openartifact/images.json') }}
         CI_CACHE_TRUSTED_DOCKER: ${{ inputs.dependency-proxy-docker == 'true' && '1' || '0' }}
         CI_GRADLE_REMOTE_CACHE: ${{ inputs.java-required == 'true' && 'true' || 'false' }}
       with:
         catalog-token: ${{ github.token }}
-        mode: ${{ github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && 'record' || 'read' }}
+        mode: ${{ env.CI_DEPENDENCY_STRICT_READ != '1' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && 'record' || 'read' }}
 
     - name: Fetch the pinned Corretto JDK for this runner
       id: corretto
@@ -67,11 +65,6 @@ runs:
       with:
         cache-disabled: ${{ inputs.gradle-cache-enabled != 'true' || inputs.dependency-proxy-enabled == 'true' }}
         cache-read-only: ${{ inputs.gradle-cache-read-only }}
-
-    - name: Install pipenv globally
-      run: |
-        python3 -m pip install pipenv==2026.5.0
-      shell: bash
 
     - name: Aggressive disk cleanup
       shell: bash

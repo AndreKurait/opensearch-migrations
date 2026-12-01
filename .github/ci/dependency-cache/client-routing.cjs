@@ -6,16 +6,18 @@ const net = require('node:net');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { pipeline } = require('node:stream/promises');
+const { finished, pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
-const { validateKey } = require('./proxy.cjs');
+const { buildkitRoute } = require('./buildkit-cache.cjs');
+const { validateKey, canonicalKey } = require('./proxy.cjs');
 const { brokerProperties } = require('./gradle-wrapper.cjs');
 
 const run = promisify(execFile);
 const origins = {
   'docker.io': 'dockerhub', 'registry-1.docker.io': 'dockerhub', 'index.docker.io': 'dockerhub',
   'ghcr.io': 'ghcr', 'quay.io': 'quay', 'public.ecr.aws': 'ecrpublic', 'registry.k8s.io': 'k8s', 'mirror.gcr.io': 'gcr',
-  'gcr.io': 'distroless',
+  'docker.elastic.co': 'elastic-oci', 'gcr.io': 'distroless', 'mcr.microsoft.com': 'mcr',
+  'reg.kyverno.io': 'ghcr', 'cr.fluentbit.io': 'dockerhub',
 };
 const originEntries = Object.entries(origins).filter(([host]) => !['registry-1.docker.io', 'index.docker.io'].includes(host));
 const loopback = name => ['localhost', '127.0.0.1', '[::1]'].includes(name);
@@ -87,24 +89,32 @@ async function bridgeRelay(upstream, address) {
   const server = http.createServer(async (request, response) => {
     let resource;
     try {
-      if (!['GET', 'HEAD'].includes(request.method) || !request.url.startsWith('/v2/')) throw new Error();
+      const permittedPath = /^(?:\/(?:v2|benchmark|helm|pypi|console-editor|k6-operator|gomod)\/|\/npm\/.+\/-\/.+\.tgz$|\/raw\/(?:al2023|alpine|elastic|elastic-legacy|opensearch|msk-iam|kubectl|helm|stern|mount-s3|gcsfuse)\/)/;
+      if (!['GET', 'HEAD'].includes(request.method) || (!permittedPath.test(request.url) && request.url !== '/maven/com/floragunn/search-guard-suite-plugin/7.10.2-53.5.0/search-guard-suite-plugin-7.10.2-53.5.0.zip')) throw new Error();
       const target = new URL(request.url, 'http://localhost');
       if (target.origin !== 'http://localhost' || target.hash ||
-          [...target.searchParams.keys()].some(k => k !== 'ns')) throw new Error();
-      resource = target.pathname;
-      if (resource !== '/v2/') validateKey(resource);
+          ([...target.searchParams.keys()].some(k => k !== 'ns') &&
+            !(target.pathname.startsWith('/raw/al2023/') && target.search === '?instance_id=none'))) throw new Error();
+      resource = canonicalKey(target.pathname);
+      if (resource.startsWith('/pypi/simple/')) resource = resource.replace(/\/$/, '');
+      if (resource !== '/v2/' && !buildkitRoute.test(resource)) validateKey(resource);
     } catch { response.writeHead(400).end(); return; }
     const headers = {};
     for (const h of ['accept','range','if-range','if-none-match']) if (request.headers[h]) headers[h] = request.headers[h];
     const upstreamRequest = http.request(new URL(resource, upstream), { method: request.method, headers }, async r => {
       try { response.writeHead(r.statusCode, r.headers); await pipeline(r, response); } catch { response.destroy(); }
     });
-    upstreamRequest.on('error', () => response.writeHead(502).end());
+    upstreamRequest.on('error', () => upstreamFailure(response));
     request.on('aborted', () => upstreamRequest.destroy());
     upstreamRequest.end();
   });
   await listen(server, 0, address);
   return { port: server.address().port, close: () => stopServer(server) };
+}
+
+function upstreamFailure(response) {
+  if (response.headersSent || response.destroyed) response.destroy();
+  else response.writeHead(502).end();
 }
 
 function daemonCall(socket, method, requestPath, headers = {}) {
@@ -117,12 +127,23 @@ function daemonCall(socket, method, requestPath, headers = {}) {
 // Many clients use the daemon's image-create endpoint (Docker CLI, Compose, Testcontainers).
 // This socket is for disposable native Docker jobs which already control their own daemon. Other
 // Engine APIs remain native, including streams upgraded for exec/buildx. It is not a sandbox.
-async function engineAdapter(socket, listener, endpoint, k3sRegistryFile) {
+async function engineAdapter(socket, listener, endpoint, k3sRegistryFile, strict = false) {
   const server = http.createServer(async (req, res) => {
     const requestURL = new URL(req.url, 'http://localhost');
     const create = /^((?:\/v[\d.]+)?)\/images\/create$/.exec(requestURL.pathname);
     try {
-      const ref = req.method === 'POST' && create && imageReference(requestURL.searchParams.get('fromImage'), requestURL.searchParams.get('tag'));
+      const image = requestURL.searchParams.get('fromImage');
+      const pulling = req.method === 'POST' && create;
+      const ref = pulling && imageReference(image, requestURL.searchParams.get('tag'));
+      if (strict && pulling && !ref) {
+        const source = requestURL.searchParams.get('fromSrc');
+        const localImage = image && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?\//.test(image);
+        if ((image && !localImage) || (source && source !== '-')) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({message: 'External image source has no dependency cache route'}));
+          return;
+        }
+      }
       if (!ref) {
         let targetPath = req.url;
         let body;
@@ -156,10 +177,21 @@ async function engineAdapter(socket, listener, endpoint, k3sRegistryFile) {
         const headers = { ...req.headers };
         if (body) { delete headers['transfer-encoding']; headers['content-length'] = body.length; }
         const upstream = http.request({ socketPath: socket, method: req.method, path: targetPath, headers }, async response => {
-          try { res.writeHead(response.statusCode, response.headers); await pipeline(response, res); } catch { res.destroy(); }
+          try {
+            res.writeHead(response.statusCode, response.headers);
+            // Docker waits for the wait endpoint headers before it starts the container.
+            res.flushHeaders();
+            await pipeline(response, res);
+          } catch { res.destroy(); }
         });
-        upstream.on('error', () => res.writeHead(502).end());
-        if (body) upstream.end(body); else req.pipe(upstream);
+        upstream.on('error', () => upstreamFailure(res));
+        if (body) upstream.end(body);
+        else {
+          // An aborted upload must also close the daemon request. A missing final chunk
+          // otherwise leaves the backend waiting even after the client has gone away.
+          req.once('aborted', () => upstream.destroy());
+          req.pipe(upstream);
+        }
         return;
       }
       req.resume();
@@ -170,22 +202,32 @@ async function engineAdapter(socket, listener, endpoint, k3sRegistryFile) {
       const pull = await daemonCall(socket, 'POST', `${requestURL.pathname}?${query}`);
       res.writeHead(pull.statusCode, { 'content-type': 'application/json' });
       if (pull.statusCode !== 200) { await pipeline(pull, res); return; }
-      let buffered = '';
       let failed = false;
-      for await (const part of pull) {
-        buffered += part.toString();
-        let end;
-        while ((end = buffered.indexOf('\n')) !== -1) {
-          const line = buffered.slice(0, end + 1); buffered = buffered.slice(end + 1);
-          if (line.trim()) failed ||= Boolean(JSON.parse(line).error);
-          res.write(line);
+      async function* progressLines() {
+        let buffered = '';
+        for await (const part of pull) {
+          buffered += part.toString();
+          let end;
+          while ((end = buffered.indexOf('\n')) !== -1) {
+            const line = buffered.slice(0, end + 1);
+            buffered = buffered.slice(end + 1);
+            if (line.trim()) failed ||= Boolean(JSON.parse(line).error);
+            yield line;
+          }
+        }
+        if (buffered.trim()) {
+          failed ||= Boolean(JSON.parse(buffered).error);
+          yield buffered + '\n';
         }
       }
-      if (buffered.trim()) { failed ||= Boolean(JSON.parse(buffered).error); res.write(buffered + '\n'); }
+      // A slow Docker client must also slow the daemon's pull progress stream.
+      await pipeline(progressLines(), res, {end: false});
       if (!failed && !ref.tag.startsWith('sha256:')) {
         const alias = new URLSearchParams({ repo: ref.repository, tag: ref.tag });
         const tagged = await daemonCall(socket, 'POST', `${create[1]}/images/${encodeURIComponent(local + ':' + ref.tag)}/tag?${alias}`);
+        const tagComplete = finished(tagged, {cleanup: true});
         tagged.resume();
+        await tagComplete;
         if (tagged.statusCode !== 201) throw new Error(`Docker could not tag the mirrored image (${tagged.statusCode})`);
       } else if (!failed) {
         // Docker cannot tag a RepoDigest alias. Reconcile original digest references in subsequent requests (below).
@@ -193,6 +235,7 @@ async function engineAdapter(socket, listener, endpoint, k3sRegistryFile) {
       }
       res.end();
     } catch (error) {
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: error.message, message: error.message }) + '\n');
     }
@@ -295,9 +338,16 @@ async function setupClients({ url, mode, repository = process.cwd() }) {
       const listener = path.join(temp, 'docker.sock');
       const k3s = path.join(temp, 'k3s-registries.yaml');
       await fs.writeFile(k3s, k3sConfig(bridge, relay.port), {mode:0o644});
-      const adapter = await engineAdapter(original.slice('unix://'.length), listener, upstream.host, k3s);
+      const adapter = await engineAdapter(original.slice('unix://'.length), listener, upstream.host, k3s, process.env.CI_DEPENDENCY_STRICT_READ === '1' || process.env.CI_DEPENDENCY_MODE === 'replay');
       cleanup.push(adapter.close);
       env.DOCKER_HOST = `unix://${listener}`;
+    }
+    if (process.env.CODEBUILD_BUILD_ID && env.CI_DEPENDENCY_REGISTRY_ENDPOINT) {
+      env.CI_EKS_PACKAGE_BRIDGE = env.CI_DEPENDENCY_REGISTRY_ENDPOINT;
+    } else if (process.env.CODEBUILD_BUILD_ID) {
+      const relay = await bridgeRelay(upstream, '127.0.0.1');
+      cleanup.push(relay.close);
+      env.CI_EKS_PACKAGE_BRIDGE = `127.0.0.1:${relay.port}`;
     }
     return { env, close };
   } catch (error) { await close(); throw error; }

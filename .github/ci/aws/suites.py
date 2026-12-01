@@ -48,18 +48,30 @@ SUITES = {
     'cdc-k6': Suite(tests='0080', timeout_minutes=300, reservation=Reservation(enis=128, vcpus=32)),
     'cdc-aoss': Suite(target='AOSS', tests='0034,0041', timeout_minutes=240,
                       reservation=Reservation(enis=96, vcpus=32)),
-    # The historic snapshots are unavailable. Assign a reservation after fixture access is restored.
-    'aoss': Suite(source='OS_1.3', target='AOSS', tests='0021,0024', reservation=None,
+    'aoss': Suite(source='OS_1.3', target='AOSS', tests='0021,0024', reservation=Reservation(enis=96, vcpus=32),
                   snapshot_prefixes=(AOSS_SNAPSHOT_PREFIX,)),
-    'byos': Suite(target='OS_2.19', tests='0010', timeout_minutes=1080, reservation=None,
+    'byos': Suite(target='OS_2.19', tests='0010', timeout_minutes=1080, reservation=Reservation(enis=96, vcpus=32),
                   snapshot_prefixes=tuple(preset[0] for preset in PRESETS.values())),
     'isolated': Suite(target='OS_2.19', tests='0040', timeout_minutes=240,
                       reservation=Reservation(vpcs=2, igws=2, eips=4, nat_per_az=2, enis=128, vcpus=32)),
     'cfn-create': Suite(),
     'cfn-import': Suite(reservation=Reservation(eips=1, egws=0)),
 }
+
+
+def cleanup_minutes(suite):
+    return 60 if suite in ('cfn-create', 'cfn-import', 'aoss') else 75
+
+
+def worker_timeout_minutes(suite):
+    # The integration deadline excludes teardown. Reserve time for CodeBuild image
+    # startup, post-build receipt collection and native artifact upload as well.
+    return SUITES[suite].timeout_minutes + cleanup_minutes(suite) + 30
+
+
 ALIASES = {'aoss-timeseries': 'aoss', 'aoss-vector': 'aoss'}
-DISABLED_SUITES = frozenset(name for name, suite in SUITES.items() if suite.reservation is None)
+# Remove these skips when the original Jenkins fixtures are restored in the CI replica.
+DISABLED_SUITES = frozenset({'aoss', 'byos'})
 
 
 def fixture_uri(bucket, prefix, override=None):

@@ -4,6 +4,8 @@ Parameters:
   ProviderArn: {Type: String}
   WorkerLimit: {Type: Number, Default: 12, MinValue: 2, MaxValue: 100}
   RecoveryDigest: {Type: String, AllowedPattern: '[a-f0-9]{64}'}
+Conditions:
+  Oregon: {'Fn::Equals': [!Ref 'AWS::Region', us-west-2]}
 Resources:
   Artifacts:
     Type: AWS::S3::Bucket
@@ -11,7 +13,10 @@ Resources:
       BucketEncryption: &encryption {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
       OwnershipControls: &ownership {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
       PublicAccessBlockConfiguration: &private {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
-      LifecycleConfiguration: {Rules: [{Id: ExpireBuilds, Prefix: builds/, Status: Enabled, ExpirationInDays: 14, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}]}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: ExpireBuilds, Prefix: builds/, Status: Enabled, ExpirationInDays: 14, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
+          - {Id: ExpireGradleOutputs, Prefix: gradle-outputs/v1/, Status: Enabled, ExpirationInDays: 90}
   Fixtures:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -97,7 +102,7 @@ Resources:
   DependencyCacheLauncher:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: MigrationsGitHubCacheLauncher
+      RoleName: {'Fn::If': [Oregon, MigrationsGitHubCacheLauncher, !Sub 'MigrationsGitHubCacheLauncher-${AWS::Region}']}
       MaxSessionDuration: 10800
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -140,7 +145,7 @@ Resources:
                     'codebuild:environment.fleet.fleetArn': 'true'
                     'codebuild:environment.registryCredential.credential': 'true'
                   'ForAllValues:StringEquals':
-                    'codebuild:environment.environmentVariables.name': [CI_CACHE_MAIN_SHA, CI_CACHE_MODE, CI_CACHE_GRANT_PARAMETER, CI_CACHE_RECEIPT_KEY, CI_CACHE_BUILD_ID]
+                    'codebuild:environment.environmentVariables.name': [CI_CACHE_MAIN_SHA, CI_CACHE_MODE, CI_CACHE_GRANT_PARAMETER, CI_CACHE_RECEIPT_KEY, CI_CACHE_BUILD_ID, CI_CACHE_RECEIPT_SHA]
               - {Effect: Allow, Action: ['codebuild:BatchGetBuilds', 'codebuild:StopBuild'], Resource: [!GetAtt DependencyCacheProject.Arn, !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/migrations-main-dependency-cache:*']}
               - {Effect: Allow, Action: ['ssm:PutParameter', 'ssm:DeleteParameter'], Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/migrations/cache-grants/*'}
   SandboxBoundary:
@@ -153,12 +158,17 @@ Resources:
     Properties:
       ManagedPolicyName: !Sub 'MigrationsGitHubControlPlaneBoundary-${AWS::Region}'
       PolicyDocument: !Include control-plane-policy.yml
+  BuildKitCache:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: migrations-github-buildkit-cache
+      ImageScanningConfiguration: {ScanOnPush: false}
   Worker:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub 'MigrationsGitHubWorker-${AWS::Region}'
       ManagedPolicyArns: [!Ref SandboxBoundary]
-      AssumeRolePolicyDocument:
+      AssumeRolePolicyDocument: &nativeWorkerTrust
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
@@ -166,6 +176,24 @@ Resources:
             Action: sts:AssumeRole
             Condition: {ArnEquals: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/migrations-github-eks'}, StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}}
       Policies: [{PolicyName: SandboxProvisioning, PolicyDocument: !Include worker-iam.yml}]
+  MainWorker:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'MigrationsGitHubMainWorker-${AWS::Region}'
+      ManagedPolicyArns: [!Ref SandboxBoundary]
+      AssumeRolePolicyDocument: *nativeWorkerTrust
+      Policies:
+        - {PolicyName: SandboxProvisioning, PolicyDocument: !Include worker-iam.yml}
+        - PolicyName: ExportTrustedBuildKitLayers
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['ecr:InitiateLayerUpload', 'ecr:UploadLayerPart', 'ecr:CompleteLayerUpload', 'ecr:PutImage']
+                Resource: !GetAtt BuildKitCache.Arn
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${Artifacts.Arn}/gradle-outputs/v1/*'
   Project:
     Type: AWS::CodeBuild::Project
     Properties:
@@ -185,6 +213,8 @@ Resources:
         EnvironmentVariables:
           - {Name: CODEBUILD_CONFIG_AUTO_DISCOVER, Value: 'false'}
           - {Name: CI_WORKER_ROLE_ARN, Value: !GetAtt Worker.Arn}
+          - {Name: CI_MAIN_WORKER_ROLE_ARN, Value: !GetAtt MainWorker.Arn}
+          - {Name: CI_AWS_BUILDKIT_CACHE, Value: !GetAtt BuildKitCache.RepositoryUri}
           - {Name: CI_ROLE_BOUNDARY_ARN, Value: !Ref SandboxBoundary}
           - {Name: CI_CONTROL_PLANE_BOUNDARY_ARN, Value: !Ref ControlPlaneBoundary}
           - {Name: CI_SNAPSHOT_BUCKET, Value: !Ref Fixtures}
@@ -197,7 +227,7 @@ Resources:
   Launcher:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: MigrationsGitHubLauncher
+      RoleName: {'Fn::If': [Oregon, MigrationsGitHubLauncher, !Sub 'MigrationsGitHubLauncher-${AWS::Region}']}
       MaxSessionDuration: 21600
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -223,10 +253,10 @@ Resources:
                 Action: codebuild:StartBuild
                 Resource: !GetAtt Project.Arn
                 Condition:
+                  ArnEqualsIfExists: {'codebuild:serviceRole': !GetAtt MainWorker.Arn}
                   'Null':
                     'codebuild:source.buildspec': 'true'
                     'codebuild:source.location': 'true'
-                    'codebuild:serviceRole': 'true'
                     'codebuild:environment.type': 'true'
                     'codebuild:environment.computeType': 'true'
                     'codebuild:environment.image': 'true'
@@ -239,8 +269,9 @@ Resources:
                     'codebuild:environment.fleet.fleetArn': 'true'
                     'codebuild:environment.registryCredential.credential': 'true'
                   'ForAllValues:StringEquals':
-                    'codebuild:environment.environmentVariables.name': [CI_GH_RUN_ID, CI_GH_RUN_ATTEMPT, CI_SUITE, CI_GIT_SHA, CI_GIT_REF, CI_STAGE, CI_RELEASE_VERSION, TEST_IDS, SOURCE_VERSION, TARGET_VERSION, S3_REPO_URI, SNAPSHOT_NAME, RFS_WORKERS, MONITOR_RETRY_LIMIT, AOSS_TEST_IDS, TEST_PRESET, TARGET_CLUSTER_SIZE, SPEEDUP_FACTOR]
+                    'codebuild:environment.environmentVariables.name': [CI_GH_RUN_ID, CI_GH_RUN_ATTEMPT, CI_SUITE, CI_GIT_SHA, CI_GIT_REF, CI_STAGE, CI_SEPARATE_CLEANUP, CI_RELEASE_VERSION, CI_DEPENDENCY_MODE, TEST_IDS, SOURCE_VERSION, TARGET_VERSION, S3_REPO_URI, SNAPSHOT_NAME, RFS_WORKERS, MONITOR_RETRY_LIMIT, AOSS_TEST_IDS, TEST_PRESET, TARGET_CLUSTER_SIZE, SPEEDUP_FACTOR]
 
+              - {Effect: Allow, Action: 'iam:PassRole', Resource: !GetAtt MainWorker.Arn, Condition: {StringEquals: {'iam:PassedToService': codebuild.amazonaws.com}}}
               - Effect: Allow
                 Action: ['codebuild:BatchGetBuilds', 'codebuild:StopBuild']
                 Resource: [!GetAtt Project.Arn, !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/migrations-github-eks:*']
@@ -261,6 +292,7 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - {Effect: Allow, Action: 'iam:PassRole', Resource: !GetAtt MainWorker.Arn, Condition: {StringEquals: {'iam:PassedToService': codebuild.amazonaws.com}}}
               - {Effect: Allow, Action: ['codebuild:StartBuild', 'codebuild:ListBuildsForProject'], Resource: !GetAtt Project.Arn}
               - {Effect: Allow, Action: ['codebuild:BatchGetBuilds', 'codebuild:StopBuild'], Resource: [!GetAtt Project.Arn, !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:build/migrations-github-eks:*']}
               - {Effect: Allow, Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !GetAtt RecoveryLogs.Arn}
@@ -275,7 +307,7 @@ Resources:
       Timeout: 60
       Runtime: python3.12
       Handler: index.handler
-      Environment: {Variables: {PROJECT: !Ref Project}}
+      Environment: {Variables: {PROJECT: !Ref Project, MAIN_WORKER_ROLE: !GetAtt MainWorker.Arn}}
       Code: {ZipFile: !File recover.py}
   Interrupted:
     Type: AWS::Events::Rule
@@ -283,7 +315,7 @@ Resources:
       EventPattern:
         source: [aws.codebuild]
         detail-type: [CodeBuild Build State Change]
-        detail: {project-name: [!Ref Project], build-status: [FAULT, FAILED, STOPPED, TIMED_OUT]}
+        detail: {project-name: [!Ref Project], build-status: [SUCCEEDED, FAULT, FAILED, STOPPED, TIMED_OUT]}
       Targets: [{Id: RecoverSandbox, Arn: !GetAtt Recovery.Arn}]
   AllowRecovery:
     Type: AWS::Lambda::Permission
@@ -332,7 +364,7 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - {Effect: Allow, Action: ['ec2:DescribeVpcs', 'ec2:DescribeSubnets', 'ec2:DescribeSecurityGroups', 'ec2:DescribeVpcEndpoints', 'ec2:DescribeNetworkInterfaces', 'aoss:CreateVpcEndpoint', 'aoss:BatchGetVpcEndpoint', 'aoss:DeleteVpcEndpoint'], Resource: '*', Condition: {StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}}}
+              - {Effect: Allow, Action: ['ec2:DescribeVpcs', 'ec2:DescribeSubnets', 'ec2:DescribeSecurityGroups', 'ec2:DescribeVpcEndpoints', 'ec2:DescribeNetworkInterfaces', 'aoss:CreateVpcEndpoint', 'aoss:BatchGetVpcEndpoint', 'aoss:ListVpcEndpoints', 'aoss:DeleteVpcEndpoint'], Resource: '*', Condition: {StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}}}
               # AOSS implements Classic endpoints with PrivateLink and Route 53.
               # This operator-owned Lambda validates the real CI stack and VPC before
               # calling AOSS. No candidate job can assume or change its role.

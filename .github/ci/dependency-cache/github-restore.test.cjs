@@ -81,3 +81,44 @@ test('existing destination is never overwritten and mismatch/lookup-only never d
   assert.equal(await safeRestore([member], 'wanted', [], lookup), undefined);
   assert.equal(await safeRestore([member], 'other', [], {...lookup, lookupOnly: true}), 'other');
 });
+
+
+test('archive failure reports only backend hostname and HTTP status', async (t) => {
+  const {dir, member} = await fixture(t);
+  const log = t.mock.method(console, 'warn', () => {});
+  const secret = 'fixture-signature-never-logged';
+  await assert.rejects(safeRestore([member], 'wanted', [], {
+    destination: path.join(dir, 'dest'),
+    download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: `${signed}?sig=${secret}`}),
+    request: async () => new Response('denied', {status: 403}),
+  }), {message: 'Cache archive at cache.example.invalid failed (HTTP_403,Error).'});
+  assert.equal(log.mock.calls.length, 1);
+  assert.equal(log.mock.calls[0].arguments[0], 'Cache archive at cache.example.invalid failed (HTTP_403,Error).');
+});
+
+test('an archive response interrupted before extraction rejects only that restore', async (t) => {
+  const {dir, member} = await fixture(t);
+  const destination = path.join(dir, 'dest');
+  await assert.rejects(safeRestore([member], 'wanted', [], {
+    destination,
+    download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: signed}),
+    request: async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('terminated')); },
+    })),
+  }), /Cache archive at cache.example.invalid failed/);
+  await assert.rejects(fs.stat(destination), {code: 'ENOENT'});
+});
+
+test('retries an interrupted cache archive and verifies the replacement stream', async (t) => {
+  const {dir, member, source} = await fixture(t);
+  const destination = path.join(dir, 'restored');
+  const data = await fs.readFile(source);
+  let attempts = 0;
+  await safeRestore([member], 'wanted', [], {
+    destination,
+    download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: signed}),
+    request: async () => new Response(++attempts === 1 ? data.subarray(0, 12) : data),
+  });
+  assert.equal(attempts, 2);
+  assert.equal(await fs.readFile(destination, 'utf8'), 'ordinary public cache bytes');
+});

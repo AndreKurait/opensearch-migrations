@@ -37,6 +37,27 @@ function get(base, key, method = 'GET', headers = {}) {
   });
 }
 
+test('Terraform registry requests fetch metadata without downloading provider archives', async t => {
+  const dir = await scratch(t);
+  const calls = mockFetch(t, [new Response('{}'), new Response('{}')]);
+  for (const resource of ['versions', '7.1.0/download/linux/amd64']) {
+    await fetchPublic(`/terraform-registry/google-beta/${resource}`, path.join(dir, String(calls.length)));
+    assert.equal(calls.at(-1).url.href, `https://registry.terraform.io/v1/providers/hashicorp/google-beta/${resource}`);
+  }
+  assert.throws(() => validateKey('/terraform-registry/unknown/versions'));
+  assert.throws(() => validateKey('/terraform-registry/aws/token'));
+});
+
+test('Terraform provider downloads verify the archive checksum', async t => {
+  const dir = await scratch(t);
+  const calls = mockFetch(t, [new Response('archive'), new Response('wrong bytes')]);
+  const key = `/terraform-provider/google-beta/7.1.0/linux_amd64/${hash('archive')}`;
+  assert.equal((await fetchPublic(key, path.join(dir, 'good'))).digest, hash('archive'));
+  assert.equal(calls[0].url.href,
+    'https://releases.hashicorp.com/terraform-provider-google-beta/7.1.0/terraform-provider-google-beta_7.1.0_linux_amd64.zip');
+  await assert.rejects(fetchPublic(key, path.join(dir, 'bad')), /digest|checksum/i);
+});
+
 test('native OCI, HEAD, conditional GET, ranges, and distinct offline miss', async t => {
   const dir = await scratch(t);
   const bytes = Buffer.from('{"schemaVersion":2}');
@@ -91,14 +112,32 @@ test('Maven falls back on a true Central 404 and caches exact uncompressed bytes
   const dir = await scratch(t);
   const file = path.join(dir, 'artifact');
   const calls = mockFetch(t, [new Response('', {status: 404}), new Response('plugin', {headers: {'content-length': '6'}}),
-    new Response('', {status: 404}), new Response('', {status: 404}), new Response('', {status: 429})]);
+    new Response('', {status: 404}), new Response('', {status: 404}), new Response('', {status: 429}),
+    new Response('', {status: 429, headers: {'retry-after': '120'}}), new Response('', {status: 429}), new Response('', {status: 404}), new Response('', {status: 404})]);
   assert.deepEqual(await fetchPublic('/maven/org/example/plugin.jar', file),
     {type: 'text/plain', size: 6, digest: hash('plugin')});
   assert.equal((await readFile(file)).toString(), 'plugin');
   assert.deepEqual(calls.map(c => c.url.hostname), ['repo.maven.apache.org', 'plugins.gradle.org']);
   assert.equal(await fetchPublic('/maven/org/example/not-found.pom', path.join(dir, 'missing')), null);
   await assert.rejects(fetchPublic('/maven/org/example/error.pom', path.join(dir, 'error')), /429/);
-  assert.equal(calls.length, 5);
+  assert.equal(await fetchPublic('/maven/org/example/optional-marker.jar', path.join(dir, 'optional')), null);
+  assert.deepEqual(calls.slice(-3).map(c => c.url.hostname),
+    ['repo.maven.apache.org', 'maven-central.storage-download.googleapis.com', 'plugins.gradle.org']);
+});
+
+test('a throttled package download retries and records the successful response', async t => {
+  const file = path.join(await scratch(t), 'package');
+  const calls = mockFetch(t, [new Response(null, {status: 429}), new Response('artifact')]);
+  assert.equal((await fetchPublic('/npm/example/-/example-1.0.0.tgz', file)).digest, hash('artifact'));
+  assert.equal(calls.length, 2);
+});
+
+test('a Plugin Portal redirect to the same throttled Central metadata uses the confirmed mirror miss', async t => {
+  const dir = await scratch(t);
+  const calls = mockFetch(t, [new Response(null, {status: 429}), new Response(null, {status: 404}),
+    new Response(null, {status: 303, headers: {location: 'https://repo.maven.apache.org/maven2/org/example/jib.module'}})]);
+  assert.equal(await fetchPublic('/maven/org/example/jib.module', path.join(dir, 'missing')), null);
+  assert.equal(calls.length, 3);
 });
 
 test('OCI authenticates anonymously only to registry realm and drops the token on CDN redirects', async t => {
@@ -178,5 +217,76 @@ test('npm and Python metadata route package bytes locally and reject off-origin 
     ['127.0.0.1:99999', replay.url], ['unrelated.invalid', replay.url]]) {
     const response = await get(replay.url, '/npm/@org/item', 'GET', {host: authority});
     assert.equal(JSON.parse(response.body).versions['1.0.0'].dist.tarball, expected + '/npm/@org/item/-/item-1.0.0.tgz');
+  }
+});
+
+test('a Gradle metadata probe reads only the published catalog', async t => {
+  const key = '/maven/example/example.jar';
+  const digest = hash('jar');
+  const catalog = new Map([[key, {digest, type: 'application/java-archive', size: 3}]]);
+  const proxy = await startProxy({catalog, resolve: () => assert.fail('restored payload'),
+    packageTransport: () => assert.fail('started package service')});
+  t.after(proxy.close);
+  const head = await get(proxy.url, key, 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers['content-length'], '3');
+  assert.equal(head.headers.etag, `"${digest}"`);
+  assert.equal((await get(proxy.url, key, 'GET', {'if-none-match': head.headers.etag})).status, 304);
+});
+
+test('origin report records upstream fallback without headers or query strings', async t => {
+  const dir = await scratch(t);
+  const report = path.join(dir, 'requests.jsonl');
+  const previous = process.env.CI_DEPENDENCY_ORIGIN_REPORT;
+  process.env.CI_DEPENDENCY_ORIGIN_REPORT = report;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CI_DEPENDENCY_ORIGIN_REPORT;
+    else process.env.CI_DEPENDENCY_ORIGIN_REPORT = previous;
+  });
+  const key = '/maven/example/plugin.pom';
+  mockFetch(t, [new Response(null, {status: 404}), new Response('plugin')]);
+  await fetchPublic(key, path.join(dir, 'plugin.pom'));
+  const rows = (await readFile(report, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows, [
+    {key, host: 'repo.maven.apache.org', status: 404},
+    {key, host: 'plugins.gradle.org', status: 200},
+  ]);
+});
+
+test('OCI manifest and blob probes use catalog metadata and defer byte verification until GET', async t => {
+  const digest = hash('oci');
+  const manifest = '/v2/dockerhub/library/test/manifests/v1';
+  const blob = `/v2/dockerhub/library/test/blobs/sha256:${digest}`;
+  const wrong = blob.replace(digest, 'a'.repeat(64));
+  const row = {digest, size: 3, type: manifestType};
+  const observed = [];
+  const proxy = await startProxy({catalog: new Map([[manifest, row], [blob, row], [wrong, row]]),
+    observeMetadata: key => observed.push(key), resolve: () => assert.fail('restored payload')});
+  t.after(proxy.close);
+  for (const key of [manifest, blob]) {
+    const head = await get(proxy.url, key, 'HEAD');
+    assert.equal(head.status, 200);
+    assert.equal(head.headers['docker-content-digest'], `sha256:${digest}`);
+    assert.equal(head.headers['content-length'], '3');
+    assert.equal((await get(proxy.url, key, 'GET', {'if-none-match': head.headers.etag})).status, 304);
+  }
+  assert.equal((await get(proxy.url, wrong, 'HEAD')).status, 502);
+  assert.deepEqual(observed, [manifest, manifest, blob, blob]);
+});
+
+test('Go proxy advertises checksum support and fetches signed data from its database', async t => {
+  const dir = await scratch(t);
+  const proxy = await startProxy({resolve: () => assert.fail('fetched local capability marker')});
+  t.after(proxy.close);
+  assert.equal((await get(proxy.url, '/gomod/sumdb/sum.golang.org/supported')).status, 200);
+  const keys = ['github.com/!burnt!sushi/toml/@v/v1.4.0.mod',
+    'sumdb/sum.golang.org/lookup/github.com/!burnt!sushi/toml@v1.4.0', 'sumdb/sum.golang.org/tile/8/0/x001/002'];
+  const calls = mockFetch(t, keys.map(() => new Response('data')));
+  for (const [i, asset] of keys.entries()) {
+    await fetchPublic(`/gomod/${asset}`, path.join(dir, String(i)));
+    assert.equal(calls[i].url.href, asset.startsWith('sumdb/') ? `https://${asset.slice(6)}` : `https://proxy.golang.org/${asset}`);
+  }
+  for (const invalid of ['sumdb/elsewhere/supported', '../@v/base.mod', 'host:443/foo/@v/file.zip']) {
+    assert.throws(() => validateKey(`/gomod/${invalid}`));
   }
 });

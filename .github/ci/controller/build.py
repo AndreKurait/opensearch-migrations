@@ -10,9 +10,11 @@ import signal
 import subprocess
 import sys
 import time
+import zipfile
 
 from capacity import PROJECT, admit, client, config
-from parameters import ALIASES, SUITES, parameters
+from parameters import ALIASES, parameters
+from suites import worker_timeout_minutes
 from plan import RELEASE, SHA, select
 from report import public_text, render
 
@@ -53,19 +55,34 @@ def start(suite, sha, ref, release, options):
     attempt = os.environ['GITHUB_RUN_ATTEMPT']
     run_key = f"{os.environ['GITHUB_REPOSITORY']}/{run_id}/{attempt}/{suite}"
     digest = hashlib.sha256(run_key.encode()).hexdigest()
-    stage = 'ci-' + digest[:12]
+    # The regional suffix is part of a generated IAM role with a 64-character limit.
+    stage_length = 10 if os.environ.get('AWS_REGION') == 'ca-central-1' else 12
+    stage = 'ci-' + digest[:stage_length]
     values = {'CI_SUITE': suite, 'CI_GIT_SHA': sha, 'CI_GIT_REF': ref, 'CI_STAGE': stage,
-              'CI_GH_RUN_ID': run_id, 'CI_GH_RUN_ATTEMPT': attempt}
+              'CI_GH_RUN_ID': run_id, 'CI_GH_RUN_ATTEMPT': attempt, 'CI_SEPARATE_CLEANUP': 'true'}
     values.update(parameters((suite,), options))
     if release:
         values['CI_RELEASE_VERSION'] = release
     variables = [dict(name=name, value=value, type='PLAINTEXT') for name, value in values.items()]
-    build = aws('codebuild', 'start-build', '--project-name', PROJECT, '--idempotency-token', digest,
-                '--timeout-in-minutes-override', str(SUITES[ALIASES.get(suite, suite)].timeout_minutes),
+    role = []
+    if ref == 'refs/heads/main' and values.get('CI_DEPENDENCY_MODE') != 'replay':
+        cfg = config()
+        account, region = cfg['account'], cfg['region']
+        role = ['--service-role-override', f'arn:aws:iam::{account}:role/MigrationsGitHubMainWorker-{region}']
+    requested_timeout = worker_timeout_minutes(ALIASES.get(suite, suite))
+    build = aws('codebuild', 'start-build', '--project-name', PROJECT, '--idempotency-token', digest, *role,
+                '--timeout-in-minutes-override', str(requested_timeout),
                 '--environment-variables-override', json.dumps(variables))['build']
     if not re.fullmatch(BUILD_ID, build['id']):
         raise ValueError('CodeBuild returned an unexpected build ID')
     output(build_id=build['id'])
+    effective_timeout = build.get('timeoutInMinutes')
+    if isinstance(effective_timeout, int) and effective_timeout < requested_timeout:
+        warning = (f'CodeBuild granted {effective_timeout} minutes for {suite}. '
+                   f'The workflow requested {requested_timeout} minutes.')
+        print(f'::warning::{warning}', flush=True)
+        summary(warning)
+
     summary(f"**{suite}** · `{sha}` · `{stage}` · CodeBuild `{build['id']}`")
     print(f"Started {build['id']} for {sha} ({stage})", flush=True)
 
@@ -103,7 +120,7 @@ def stream(logs, cursor, max_pages=50):
     return cursor
 
 
-def collect(build):
+def collect(build, *, cleanup=False):
     location = build.get('artifacts', {}).get('location')
     if not location:
         return False
@@ -120,13 +137,57 @@ def collect(build):
     private = temp / 'worker-results.private.zip'
     try:
         aws('s3api', 'get-object', '--bucket', bucket, '--key', key, str(private))
-        report, counts = render(private, output_dir=temp / 'aws-test-results')
+        with zipfile.ZipFile(private) as archive:
+            if not cleanup and 'dependency-requests.json' in archive.namelist():
+                output(receipt='true')
+        directory = temp / 'aws-test-results'
+        if cleanup:
+            directory.mkdir(exist_ok=True)
+            directory = directory / 'cleanup'
+        worker_env = build.get('environment', {}).get('environmentVariables', [])
+        replay = any(v['name'] == 'CI_DEPENDENCY_MODE' and v['value'] == 'replay' for v in worker_env)
+        report, counts = render(private, output_dir=directory,
+                                require_cache_replay=replay and build['buildStatus'] == 'SUCCEEDED')
     finally:
         private.unlink(missing_ok=True)
     summary(report)
     if build['buildStatus'] == 'SUCCEEDED' and (counts['failed'] or counts['error'] or not counts['passed']):
         raise ValueError('Successful worker returned failing or empty test evidence')
     return True
+
+
+def wait_for_cleanup(build_id, deadline):
+    # Recovery invokes the operator-owned cleanup archive even if the test worker
+    # timed out, never started its first command, or ran a historical candidate.
+    cursors = {}
+    while True:
+        token = []
+        attempts = []
+        while True:
+            page = aws('codebuild', 'list-builds-for-project', '--project-name', PROJECT, '--no-paginate', *token)
+            ids = page.get('ids', [])
+            if ids:
+                rows = aws('codebuild', 'batch-get-builds', '--ids', *ids)['builds']
+                for row in rows:
+                    env = {v['name']: v['value'] for v in row['environment']['environmentVariables']}
+                    if env.get('CI_RECOVER_BUILD') == build_id and env.get('CI_MODE') == 'cleanup':
+                        attempts.append(row)
+            if build_id in ids or not page.get('nextToken'):
+                break
+            token = ['--next-token', page['nextToken']]
+        for attempt in reversed(attempts):
+            key = attempt['id']
+            cursors[key] = stream(attempt.get('logs', {}), cursors.get(key, ''))
+            if attempt['buildStatus'] == 'SUCCEEDED':
+                summary(f'Cleanup `{key}` succeeded.')
+                if not collect(attempt, cleanup=True):
+                    raise RuntimeError(f'Successful cleanup {key} has no report archive')
+                return 'SUCCEEDED'
+        if len(attempts) >= 3 and all(a['buildStatus'] in TERMINAL for a in attempts):
+            return 'FAILED'
+        if time.monotonic() >= deadline:
+            return 'IN_PROGRESS'
+        time.sleep(20)
 
 
 def watch(build_id, cursor, minutes):
@@ -146,11 +207,28 @@ def watch(build_id, cursor, minutes):
         state = build['buildStatus']
         cursor = stream(build.get('logs', {}), cursor, max_pages=10000 if state in TERMINAL else 50)
         if state in TERMINAL:
-            if state != 'SUCCEEDED':
+            env = {v['name']: v['value'] for v in build.get('environment', {}).get('environmentVariables', [])}
+            cleanup_state = None
+            if env.get('CI_SEPARATE_CLEANUP') == 'true':
+                cleanup_state = wait_for_cleanup(build_id, stop_at)
+                if cleanup_state == 'IN_PROGRESS':
+                    output(state='IN_PROGRESS', cursor=cursor or '', artifact='false')
+                    return
+                if cleanup_state != 'SUCCEEDED':
+                    state = 'FAILED'
+            worker_state = build['buildStatus']
+            summary(f"CodeBuild test worker `{build_id}` finished **{worker_state}**.")
+            phases = []
+            if worker_state != 'SUCCEEDED':
                 for section in build.get('phases', []):
-                    print(section.get('phaseType'), section.get('phaseStatus'),
-                          [error.get('statusCode') for error in section.get('contexts', [])], flush=True)
-            summary(f"CodeBuild `{build_id}` finished **{state}**.")
+                    phase = {key: section.get(key) for key in ('phaseType', 'phaseStatus', 'durationInSeconds')}
+                    codes = [context['statusCode'] for context in section.get('contexts', [])
+                             if re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}', context.get('statusCode') or '')]
+                    if codes:
+                        phase['statusCodes'] = codes
+                        formatted = ", ".join(f"`{code}`" for code in codes)
+                        summary(f"CodeBuild `{phase['phaseType']}` reported {formatted}.")
+                    phases.append(phase)
             # In a provisioning failure CodeBuild can advertise an S3 destination without creating an object.
             # A successful suite must have produced its evidence. A failed suite remains failed either way.
             try:
@@ -160,8 +238,24 @@ def watch(build_id, cursor, minutes):
                     raise
                 print(f'Failed build report unavailable: {error}', file=sys.stderr)
                 artifact = False
+            if state != 'SUCCEEDED' and not artifact:
+                # CodeBuild omits the worker archive on a hard timeout or provisioning failure.
+                directory = Path(os.environ['RUNNER_TEMP']) / 'aws-test-results'
+                directory.mkdir(exist_ok=True)
+                evidence = dict(buildId=build_id, buildStatus=state, phases=phases, workerReportAvailable=False)
+                status_file = directory / 'codebuild-status.json'
+                status_file.write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
+                artifact = True
             output(state=state, cursor=cursor, artifact=str(artifact).lower())
             if state != 'SUCCEEDED':
+                details = [f"test worker {build_id}: {worker_state}"]
+                for phase in phases:
+                    if phase.get('statusCodes') or phase['phaseStatus'] not in ('SUCCEEDED', None):
+                        status = ', '.join([str(phase['phaseStatus']), *phase.get('statusCodes', [])])
+                        details.append(f"{phase['phaseType']}: {status}")
+                if cleanup_state:
+                    details.append(f"cleanup: {cleanup_state}")
+                print('AWS suite failed (' + '; '.join(details) + ')', file=sys.stderr, flush=True)
                 sys.exit(1)
             if not build.get('artifacts', {}).get('location'):
                 raise RuntimeError('Successful build has no test report')
@@ -187,7 +281,8 @@ if __name__ == '__main__':
     watch_parser.add_argument('--minutes', type=int, default=305)
     opts = parser.parse_args()
     if opts.operation == 'start':
-        admit(opts.suite, client(), config())
+        cfg = config()
+        admit(opts.suite, client(region=cfg['region']), cfg)
         start(opts.suite, opts.sha, opts.ref, opts.release, opts.options)
     else:
         def cancel(signum, _frame):

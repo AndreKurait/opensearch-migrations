@@ -8,6 +8,8 @@ on:
       suite: {type: string, required: true}
       cursor: {type: string, default: ''}
     outputs:
+      receipt:
+        value: ${{ jobs.watch.outputs.receipt }}
       state:
         value: ${{ jobs.watch.outputs.state }}
       cursor:
@@ -17,7 +19,7 @@ jobs:
   watch:
     if: >-
       github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'issue_comment' ||
+      (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     environment: aws-ci
     runs-on: ubuntu-24.04
@@ -26,6 +28,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
+      receipt: ${{ steps.watch.outputs.receipt }}
       state: ${{ steps.watch.outputs.state }}
       cursor: ${{ steps.watch.outputs.cursor }}
     steps:
@@ -37,7 +40,7 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-            sts.us-west-2.amazonaws.com:443 sts.amazonaws.com:443 codebuild.us-west-2.amazonaws.com:443 cloudformation.us-west-2.amazonaws.com:443 logs.us-west-2.amazonaws.com:443 s3.us-west-2.amazonaws.com:443
+            sts.us-west-2.amazonaws.com:443 sts.amazonaws.com:443 codebuild.us-west-2.amazonaws.com:443 cloudformation.us-west-2.amazonaws.com:443 logs.us-west-2.amazonaws.com:443 s3.us-west-2.amazonaws.com:443 sts.ca-central-1.amazonaws.com:443 codebuild.ca-central-1.amazonaws.com:443 cloudformation.ca-central-1.amazonaws.com:443 logs.ca-central-1.amazonaws.com:443 s3.ca-central-1.amazonaws.com:443
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -59,6 +62,8 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Keep S3 requests on the permitted regional endpoint
+        run: aws configure set default.s3.addressing_style path
       - uses: ./.github/actions/aws-sandbox
         with:
           config: ${{ secrets.AWS_CI_CONFIG }}

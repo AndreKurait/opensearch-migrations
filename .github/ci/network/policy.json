@@ -15,6 +15,7 @@
     ],
     "package": [
       "repo.maven.apache.org:443",
+      "maven-central.storage-download.googleapis.com:443",
       "repo1.maven.org:443",
       "plugins.gradle.org:443",
       "plugins-artifacts.gradle.org:443",
@@ -32,6 +33,7 @@
       "production.cloudflare.docker.com:443",
       "production.cloudfront.docker.com:443",
       "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443",
+      "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443",
       "ghcr.io:443",
       "pkg-containers.githubusercontent.com:443",
       "quay.io:443",
@@ -42,6 +44,13 @@
       "public.ecr.aws:443",
       "d2glxqk2uabbnd.cloudfront.net:443",
       "registry.k8s.io:443",
+      "prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443",
+      "prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443",
+      "prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443",
+      "mcr.microsoft.com:443",
+      "docker.elastic.co:443",
+      "docker-auth.elastic.co:443",
+      "docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443",
       "us-west1-docker.pkg.dev:443",
       "us-central1-docker.pkg.dev:443",
       "us-east1-docker.pkg.dev:443",
@@ -78,6 +87,7 @@
       "api.codecov.io:443",
       "cli.codecov.io:443",
       "uploader.codecov.io:443",
+      "ingest.codecov.io:443",
       "keybase.io:443",
       "storage.googleapis.com:443",
       "raw.githubusercontent.com:443"
@@ -86,7 +96,16 @@
       "sts.us-west-2.amazonaws.com:443",
       "sts.amazonaws.com:443",
       "codebuild.us-west-2.amazonaws.com:443",
-      "ssm.us-west-2.amazonaws.com:443"
+      "ssm.us-west-2.amazonaws.com:443",
+      "sts.ca-central-1.amazonaws.com:443",
+      "codebuild.ca-central-1.amazonaws.com:443",
+      "ssm.ca-central-1.amazonaws.com:443"
+    ],
+    "aws-capacity": [
+      "servicequotas.us-west-2.amazonaws.com:443",
+      "ec2.us-west-2.amazonaws.com:443",
+      "servicequotas.ca-central-1.amazonaws.com:443",
+      "ec2.ca-central-1.amazonaws.com:443"
     ],
     "aws-watch": [
       "sts.us-west-2.amazonaws.com:443",
@@ -94,7 +113,12 @@
       "codebuild.us-west-2.amazonaws.com:443",
       "cloudformation.us-west-2.amazonaws.com:443",
       "logs.us-west-2.amazonaws.com:443",
-      "s3.us-west-2.amazonaws.com:443"
+      "s3.us-west-2.amazonaws.com:443",
+      "sts.ca-central-1.amazonaws.com:443",
+      "codebuild.ca-central-1.amazonaws.com:443",
+      "cloudformation.ca-central-1.amazonaws.com:443",
+      "logs.ca-central-1.amazonaws.com:443",
+      "s3.ca-central-1.amazonaws.com:443"
     ],
     "promote": [
       "sts.us-east-1.amazonaws.com:443",
@@ -139,6 +163,7 @@
       "production.cloudflare.docker.com:443",
       "production.cloudfront.docker.com:443",
       "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443",
+      "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443",
       "ghcr.io:443",
       "pkg-containers.githubusercontent.com:443"
     ],
@@ -148,6 +173,12 @@
     "python": [
       "pypi.org:443",
       "files.pythonhosted.org:443"
+    ],
+    "es-build-packages": [
+      "cdn.amazonlinux.com:443",
+      "dl-cdn.alpinelinux.org:443",
+      "download.elastic.co:443",
+      "artifacts.elastic.co:443"
     ],
     "console-image": [
       "cdn.amazonlinux.com:443",
@@ -171,10 +202,15 @@
       "storage.googleapis.com:443",
       "ghcr.io:443",
       "pkg-containers.githubusercontent.com:443"
+    ],
+    "benchmark": [
+      "codeload.github.com:443",
+      "opensearch-benchmark-workloads.s3.amazonaws.com:443"
     ]
   },
   "jobs": {
     "ci-jobs.yml/gradle-extended-check": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -186,6 +222,7 @@
       "unreviewedForkSandbox": "vars.DEPENDENCY_PROXY_ENABLED == 'true'"
     },
     "ci-jobs.yml/gradle-build-macos": {
+      "cacheOnlyInput": true,
       "platform": "macos",
       "candidate": "seatbelt",
       "purposes": [
@@ -195,6 +232,7 @@
       ]
     },
     "ci-jobs.yml/python-lint": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -206,6 +244,7 @@
       "unreviewedForkSandbox": "vars.DEPENDENCY_PROXY_ENABLED == 'true'"
     },
     "ci-jobs.yml/python-tests": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -214,6 +253,7 @@
         "kubernetes",
         "coverage",
         "ubuntu",
+        "es-build-packages",
         "dependency-services"
       ],
       "nativePrivileges": true,
@@ -232,6 +272,7 @@
       "nativePrivileges": false
     },
     "ci-jobs.yml/gradle-repository-tests": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -242,12 +283,6 @@
       "nativePrivileges": true,
       "unreviewedForkSandbox": "vars.DEPENDENCY_PROXY_ENABLED == 'true'"
     },
-    "ci-jobs.yml/generate-test-matrix": {
-      "purposes": [
-        "github"
-      ],
-      "nativePrivileges": false
-    },
     "ci-jobs.yml/seed-gradle-test-docker-cache": {
       "purposes": [
         "github",
@@ -257,7 +292,9 @@
       "unreviewedForkSandbox": "false"
     },
     "ci-jobs.yml/gradle-tests": {
+      "cacheOnlyInput": true,
       "purposes": [
+        "es-build-packages",
         "github",
         "bootstrap",
         "package",
@@ -269,6 +306,7 @@
       "unreviewedForkSandbox": "false"
     },
     "ci-jobs.yml/node-tests": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -283,6 +321,7 @@
       "unreviewedForkSandbox": "vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs'"
     },
     "ci-jobs.yml/mountable-transforms-k8s-test": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -302,6 +341,7 @@
       "nativePrivileges": false
     },
     "ci-jobs.yml/gcp-terraform-test": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -310,6 +350,7 @@
       "nativePrivileges": false
     },
     "ci-jobs.yml/aws-terraform-test": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -327,6 +368,7 @@
       "nativePrivileges": false
     },
     "ci-jobs.yml/sonarqube-analysis": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -355,10 +397,21 @@
       ],
       "nativePrivileges": false
     },
+    "aws-cancelled-status.yml/identify": {
+      "purposes": ["github"],
+      "nativePrivileges": false
+    },
     "aws-cancelled-status.yml/reconcile": {
       "purposes": [
         "github"
       ],
+      "nativePrivileges": false
+    },
+    "aws-pr-label.yml/signal": {
+      "delegates": "./.github/workflows/aws-pr-label-signal.yml"
+    },
+    "aws-pr-label-signal.yml/record": {
+      "purposes": ["github"],
       "nativePrivileges": false
     },
     "aws-integration.yml/select": {
@@ -368,12 +421,16 @@
       "nativePrivileges": false
     },
     "aws-integration.yml/test": {
+      "delegates": "./.github/workflows/aws-suite-publication.yml"
+    },
+    "aws-suite-publication.yml/worker": {
       "delegates": "./.github/workflows/aws-suite.yml"
     },
     "aws-suite.yml/start": {
       "purposes": [
         "github",
-        "aws-launch"
+        "aws-launch",
+        "aws-capacity"
       ],
       "nativePrivileges": false
     },
@@ -389,13 +446,13 @@
     "aws-suite.yml/watch-4": {
       "delegates": "./.github/workflows/aws-watch.yml"
     },
-    "aws-suite.yml/outcome": {
+    "aws-suite-publication.yml/outcome": {
       "purposes": [
         "github"
       ],
       "nativePrivileges": false
     },
-    "aws-suite.yml/publish-main-dependencies": {
+    "aws-suite-publication.yml/publish-main-dependencies": {
       "purposes": [
         "github",
         "aws-launch"
@@ -436,7 +493,8 @@
     },
     "dependency-cache-observe.yml/observe": {
       "purposes": [
-        "github"
+        "github",
+        "bootstrap"
       ],
       "nativePrivileges": false
     },
@@ -447,6 +505,12 @@
         "aws-launch"
       ],
       "nativePrivileges": false
+    },
+    "dependency-cache-sync.yml/ingest": {
+      "delegates": "./.github/workflows/dependency-cache-publish.yml"
+    },
+    "dependency-cache-sync.yml/seed": {
+      "delegates": "./.github/workflows/dependency-cache-publish.yml"
     },
     "dependency-cache-sync.yml/sync": {
       "delegates": "./.github/workflows/dependency-cache-publish.yml"
@@ -478,6 +542,7 @@
       "nativePrivileges": false
     },
     "generate-workflow-schema.yaml/generate-workflow-schema": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -490,7 +555,9 @@
       "unreviewedForkSandbox": "false"
     },
     "k8s-local-test.yml/k8s-local-test": {
+      "cacheOnlyInput": true,
       "purposes": [
+        "es-build-packages",
         "github",
         "bootstrap",
         "package",
@@ -514,14 +581,17 @@
       "delegates": "./.github/workflows/k8s-local-test.yml"
     },
     "local-integ-jobs.yml/docker-compose-e2e-test": {
+      "cacheOnlyInput": true,
       "purposes": [
+        "es-build-packages",
         "github",
         "bootstrap",
         "package",
         "oci",
         "kubernetes",
         "console-image",
-        "searchguard"
+        "searchguard",
+        "benchmark"
       ],
       "nativePrivileges": true,
       "unreviewedForkSandbox": "false"

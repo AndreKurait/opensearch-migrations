@@ -2,6 +2,7 @@ name: Run protected dependency publisher
 on:
   workflow_call:
     inputs:
+      ingest: {type: boolean, default: false}
       receipt: {type: string, default: ''}
       build: {type: string, default: ''}
       sha: {type: string, required: true}
@@ -15,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: aws-ci
-    permissions: {contents: read, id-token: write}
+    permissions: {actions: read, contents: read, id-token: write}
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
@@ -26,7 +27,7 @@ jobs:
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
             objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-            sts.us-west-2.amazonaws.com:443 sts.amazonaws.com:443 codebuild.us-west-2.amazonaws.com:443 ssm.us-west-2.amazonaws.com:443
+            sts.us-west-2.amazonaws.com:443 sts.amazonaws.com:443 codebuild.us-west-2.amazonaws.com:443 ssm.us-west-2.amazonaws.com:443 sts.ca-central-1.amazonaws.com:443 codebuild.ca-central-1.amazonaws.com:443 ssm.ca-central-1.amazonaws.com:443
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -55,7 +56,10 @@ jobs:
         uses: ./.github/actions/dependency-cache
         with: {mode: launch}
         env:
-          CI_CACHE_MAIN_SHA: ${{ inputs.sha }}
+          CI_CACHE_INGEST: ${{ inputs.ingest }}
+          CI_CACHE_INVENTORY_TOKEN: ${{ github.token }}
+          CI_CACHE_MAIN_SHA: ${{ github.workflow_sha }}
+          CI_CACHE_RECEIPT_SHA: ${{ inputs.sha }}
           CI_CACHE_RECEIPT_KEY: ${{ inputs.receipt }}
           CI_CACHE_BUILD_ID: ${{ inputs.build }}
           CI_CACHE_SEED: ${{ inputs.seed }}

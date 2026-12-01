@@ -55,7 +55,7 @@ test('rolling LRU counts shared bytes once and retains known public negatives', 
   const negative = missing('/maven/unknown', 4);
   const list = selectRecent([newA, alias, newerB, oldC, negative, make('/maven/a', 'previous', 0)], 6);
   assert.deepEqual(list.map(e => e.key), [newA.key, negative.key, alias.key, oldC.key]);
-  assert.deepEqual(selectRecent([newA, missing(newA.key, 8)], 0), [missing(newA.key, 8)]);
+  assert.deepEqual(selectRecent([newA, missing(newA.key, 8)], 0), [{...missing(newA.key, 8), verifiedAt: 8}]);
   assert.throws(() => selectRecent([newA, { ...alias, size: 1 }]), /Conflicting sizes/);
 });
 
@@ -84,7 +84,7 @@ test('a reader restores the index first, rejects unknowns, and fetches requested
   await assert.rejects(fs.access(kind.path), { code: 'ENOENT' });
 });
 
-test('objects packed together retain individual hashes; a missing or corrupt object is never a public 404', async t => {
+test('small objects sharing a digest prefix restore individually; a missing or corrupt object is never a public 404', async t => {
   const { store, events, backend } = await fixture(t);
   const candidates = new Map();
   let pair;
@@ -98,13 +98,13 @@ test('objects packed together retain individual hashes; a missing or corrupt obj
   const content = new Map(pair.map(p => [p.entry.key, p.data]));
   const entries = pair.map(p => p.entry);
   await store.publish({ entries, generation, materialize: (e, file) => fs.writeFile(file, content.get(e.key)) });
-  const cacheKey = [...backend.keys()].find(k => k.includes('blob-pack-'));
+  const cacheKey = [...backend.keys()].find(k => k.endsWith(`blob-object-${entries[0].digest}`));
   assert.ok(cacheKey);
   const original = backend.get(cacheKey);
   let reader = await store.openReader();
   events.length = 0;
-  for (const entry of entries) assert.equal(await fs.readFile((await reader.resolve(entry.key)).path, 'utf8'), content.get(entry.key));
-  assert.equal(events.filter(e => e.op === 'restore').length, 1);
+  assert.equal(await fs.readFile((await reader.resolve(entries[0].key)).path, 'utf8'), content.get(entries[0].key));
+  assert.deepEqual(events.filter(e => e.op === 'restore').map(e => e.key), [cacheKey]);
   await reader.close();
   reader = await store.openReader();
   backend.delete(cacheKey);
@@ -155,4 +155,38 @@ test('reader pins a default-branch generation and rejects a PR-shadowed index', 
   backend.delete(key);
   backend.set(shadow,real);
   await assert.rejects(store.openReader({indexKey:selected}), {code:'CACHE_MISS'});
+});
+
+
+test('Docker can request a published manifest by tag or digest from the same repository', async t => {
+  const {store, events} = await fixture(t);
+  const entry = make('/v2/dockerhub/library/registry/manifests/2', 'manifest', 2);
+  await store.publish({entries:[entry], generation, materialize: (_, file) => fs.writeFile(file, 'manifest')});
+  const reader = await store.openReader();
+  t.after(reader.close);
+  const alias = entry.key.replace(/2$/, `sha256:${entry.digest}`);
+  assert.ok(reader.entries.some(row => row.key === alias));
+  assert.deepEqual(await reader.resolve(alias), await reader.resolve(entry.key));
+  assert.equal(events.filter(e => e.op === 'restore' && e.key.includes('blob-')).length, 1);
+  await assert.rejects(reader.resolve(alias.replace('/registry/', '/other/')), {code:'CACHE_MISS'});
+});
+
+test('publisher inventory skips only exact default-branch archive versions and repairs missing objects', async t => {
+  const {store, events, backend} = await fixture(t);
+  const entries = ['present', 'wrong-version', 'other-ref', 'evicted'].map((key, i) => make(key, key, i));
+  const materialize = (entry, file) => fs.writeFile(file, entry.key);
+  await store.publish({entries, generation, materialize});
+  const keys = entries.map(entry => `migrations-public-deps-v1-blob-object-${entry.digest}`);
+  const versionFor = ([member]) => digest(member);
+  const rows = keys.slice(0, 3).map(key => ({key, ref:'refs/heads/main', version:versionFor([backend.get(key).file])}));
+  rows[1].version = 'different-archive-version';
+  rows[2].ref = 'refs/pull/1/merge';
+  const inventory = await require('./github-store.cjs').inventoryBlobs(undefined, versionFor, async () => rows);
+  assert.deepEqual([...inventory], [keys[0]]);
+  backend.delete(keys[3]);
+  events.length = 0;
+  await store.publish({entries, generation, inventory, materialize});
+  assert.equal(events.some(event => event.key === keys[0]), false);
+  assert.deepEqual(events.filter(event => event.op === 'lookup' && keys.includes(event.key)).map(e => e.key).sort(), keys.slice(1).sort());
+  assert.deepEqual(events.filter(event => event.op === 'save').map(e => e.key), [keys[3]]);
 });

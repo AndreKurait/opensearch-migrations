@@ -2,8 +2,9 @@
 """Run an integration suite in its own CodeBuild worker and AWS namespace."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import asdict
 import hashlib
 import ipaddress
@@ -20,7 +21,8 @@ import time
 import traceback
 import urllib.request
 
-from suites import ALIASES, AOSS_SNAPSHOT_PREFIX, DISABLED_SUITES, SUITES, byos_snapshot, fixture_uri, nodepool
+from suites import (ALIASES, AOSS_SNAPSHOT_PREFIX, DISABLED_SUITES, SUITES, byos_snapshot, cleanup_minutes,
+                    fixture_uri, nodepool)
 from verification import dashboards, junit, nodepools
 
 HERE = Path(__file__).resolve().parent
@@ -93,6 +95,13 @@ def mirror_prefix(stage):
 def release_bootstrap(source, destination, stage):
     """Scope OCI repositories in immutable releases that predate --ecr-mirror-prefix."""
     script = source.read_text()
+    if os.environ.get('CI_DEPENDENCY_PROXY_URL'):
+        # Released scripts fetch the versioned chart and VPC template themselves.
+        upstream = 'https://github.com/opensearch-project/opensearch-migrations/releases/download/'
+        routed = script.replace(upstream, '${CI_DEPENDENCY_PROXY_URL%/}/migration-release/')
+        if routed != script:
+            destination.write_text(routed)
+            source, script = destination, routed
     if '--ecr-mirror-prefix' in script:
         return source
     prefix = mirror_prefix(stage)
@@ -164,7 +173,9 @@ class Worker:
         self.ma = self.stage + '-ma'
         self.cluster = self.cluster_name(self.stage)
         self.kube_context = self.cluster
-        self.build_stage = 'ci-' + hashlib.sha256((self.stage + '-build').encode()).hexdigest()[:12]
+        self.build_stage = 'ci-' + hashlib.sha256(
+            (self.stage + '-build').encode()
+        ).hexdigest()[:len(self.stage) - len('ci-')]
         self.build_cluster = self.cluster_name(self.build_stage)
         self.cdc = suite.startswith('cdc')
         fixture_bucket = f'migrations-ci-fixtures-{self.account}-{self.region}'
@@ -261,6 +272,9 @@ class Worker:
                 raise ValueError('CI_RELEASE_VERSION requires the exact published semver tag')
             self.bootstrap_script = self.temp / 'aws-bootstrap.sh'
             release_url = 'https://github.com/opensearch-project/opensearch-migrations/releases/download'
+            proxy = os.environ.get('CI_DEPENDENCY_PROXY_URL')
+            if proxy:
+                release_url = proxy.rstrip('/') + '/migration-release'
             url = f'{release_url}/{self.release}/aws-bootstrap.sh'
             command(
                 'curl',
@@ -324,10 +338,9 @@ class Worker:
                     '--enforce-tags-on-create-for-tests',
                 ]
             )
-            if self.source_build:
-                values = self.temp / 'nodepools.json'
-                values.write_text(json.dumps({'workloadsNodePool': nodepool(self.suite == 'cdc-aoss')}))
-                args.extend(['--helm-values', values])
+            values = self.temp / 'nodepools.json'
+            values.write_text(json.dumps({'workloadsNodePool': nodepool(self.suite == 'cdc-aoss')}))
+            args.extend(['--helm-values', values])
             if any(test.startswith('008') for test in self.tests.split(',')):
                 if not self.source_build:
                     raise ValueError('The k6 runner is only published by source builds')
@@ -399,21 +412,43 @@ class Worker:
     def pod_role(self):
         return f'arn:aws:iam::{self.account}:role/{self.cluster}-migrations-role'
 
-    def clusters(self):
-        vpc = self.exports['VPC_ID']
-        eks_net = self.aws('eks', 'describe-cluster', '--name', self.cluster)['cluster']['resourcesVpcConfig']
+    def pending_cluster_network(self):
+        try:
+            cluster = self.aws('eks', 'describe-cluster', '--name', self.cluster)['cluster']
+        except subprocess.CalledProcessError as error:
+            if 'ResourceNotFoundException' in (error.stderr or ''):
+                return None
+            raise
+        network = cluster.get('resourcesVpcConfig', {})
+        if cluster['status'] not in ('CREATING', 'ACTIVE') or not network.get('vpcId') or not network.get('subnetIds'):
+            return None
+        if network.get('clusterSecurityGroupId'):
+            return network
+        # EKS creates the cluster group while the control plane is still starting.
+        groups = self.aws('ec2', 'describe-security-groups', '--filters',
+                          f'Name=vpc-id,Values={network["vpcId"]}',
+                          f'Name=tag:aws:eks:cluster-name,Values={self.cluster}',
+                          f'Name=tag:kubernetes.io/cluster/{self.cluster},Values=owned')['SecurityGroups']
+        if len(groups) == 1:
+            return dict(network, clusterSecurityGroupId=groups[0]['GroupId'])
+        return None
+
+    def clusters(self, network=None):
+        if network is None:
+            network = self.aws('eks', 'describe-cluster', '--name', self.cluster)['cluster']['resourcesVpcConfig']
+        vpc = network['vpcId']
         endpoints = self.cfn(
             self.stage + '-endpoints',
             HERE / 'endpoints.yaml',
             Stage=self.stage,
             VpcId=vpc,
-            Subnets=','.join(eks_net['subnetIds']),
-            ClusterGroup=eks_net['clusterSecurityGroupId'],
+            Subnets=','.join(network['subnetIds']),
+            ClusterGroup=network['clusterSecurityGroupId'],
             Classic=str(self.classic).lower(),
             NextGen=str(self.nextgen).lower(),
         )
         # Isolated EKS pods stay in route-less subnets; managed domains use the private NAT subnets.
-        subnets = self.network['SubnetIds'].split(',') if self.suite == 'isolated' else eks_net['subnetIds']
+        subnets = self.network['SubnetIds'].split(',') if self.suite == 'isolated' else network['subnetIds']
         clusters = []
         if self.suite not in ('aoss', 'byos'):
             clusters.append(self.managed('source', self.source, subnets, endpoints['SecurityGroup']))
@@ -592,10 +627,23 @@ class Worker:
                     Isolated=str(self.suite == 'isolated').lower(),
                 )
         bootstrap_minutes = 90 if self.suite in ('aoss', 'isolated', 'cfn-import', 'cfn-create') else 150
-        # Managed clusters for these three suites share the private EKS VPC; their deploys use the same deadline.
+        # Managed test endpoints share the private EKS VPC and the bootstrap deadline.
         bootstrap_end = time.monotonic() + bootstrap_minutes * 60
+        endpoints = None
         with phase('EKS deployment and install', bootstrap_minutes):
-            self.bootstrap()
+            if self.suite in ('eks', 'cdc', 'cdc-k6', 'cdc-aoss'):
+                # Domain and collection provisioning can overlap EKS startup once its network is ready.
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    install = executor.submit(copy_context().run, self.bootstrap)
+                    while not wait([install], timeout=20).done:
+                        network = self.pending_cluster_network()
+                        if network:
+                            with phase('private cluster deployment', bootstrap_minutes):
+                                endpoints = self.clusters(network)
+                            break
+                    install.result()
+            else:
+                self.bootstrap()
         if self.suite.startswith('cfn-'):
             with phase('console deployment validation', 15):
                 self.kube('wait', '--for=condition=ready', 'pod/migration-console-0', '--timeout=600s')
@@ -617,8 +665,9 @@ class Worker:
         cluster_minutes = {'aoss': 60, 'byos': 45, 'cdc-aoss': 60, 'isolated': 30}.get(self.suite)
         if cluster_minutes is None:
             cluster_minutes = (bootstrap_end - time.monotonic()) / 60
-        with phase('private cluster deployment', cluster_minutes):
-            endpoints = self.clusters()
+        if endpoints is None:
+            with phase('private cluster deployment', cluster_minutes):
+                endpoints = self.clusters()
         self.configure_clusters(endpoints)
         if self.suite == 'eks':
             with phase('dashboard validation', 5):
@@ -952,14 +1001,15 @@ def main():
             if cleanup:
                 worker.pipenv('install', '--deploy')
             else:
-                worker.execute()
+                with phase('integration suite', SUITES[suite].timeout_minutes):
+                    worker.execute()
         except (Exception, KeyboardInterrupt) as error:
             traceback.print_exc()
             errors.append(('integration', str(error)))
         finally:
-            cleanup_minutes = 60 if suite in ('cfn-create', 'cfn-import', 'aoss') else 75
-            with phase('stage cleanup', cleanup_minutes):
-                errors.extend(worker.cleanup())
+            if cleanup or os.environ.get('CI_SEPARATE_CLEANUP') != 'true':
+                with phase('stage cleanup', cleanup_minutes(suite)):
+                    errors.extend(worker.cleanup())
             # Copy the test harness logs before the temporary worker is reclaimed.
             logs = worker.root / 'libraries/testAutomation/logs'
             if logs.is_dir():
