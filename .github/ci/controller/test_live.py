@@ -2,21 +2,59 @@ import io
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import live
+import probe
 
 SHA = 'a' * 40
-IDS = {'overview': 10, 'eks': 11, '_nodes': {'eks': 'node11'}}
+IDS = {'overview': 10, 'eks': 11}
 
 
-def graph(check):
-    node = dict(databaseId=check['id'], externalId=check['external_id'],
-                summary=check['output']['summary'],
-                checkSuite=dict(commit={'oid': check['head_sha']}, app=check['app']))
-    return {'data': {'nodes': [node]}}
+class GitHub:
+    """Model immutable completed checks and a workflow-scoped check inventory."""
+    def __init__(self):
+        self.calls = []
+        self.checks = []
+        self.next_id = 10
+        live.initialize(['eks'], SHA, 12, 1, self.request)
+        self.calls.clear()
+
+    def request(self, method, endpoint, body=None):
+        self.calls.append((method, endpoint, body))
+        if method == 'GET':
+            if endpoint == f'commits/{SHA}':
+                return {'parents': [{'sha': 'b' * 40}]}
+            if endpoint.startswith('check-runs/'):
+                return next(check for check in self.checks if endpoint == f'check-runs/{check["id"]}')
+            name = parse_qs(urlsplit(endpoint).query)['check_name'][0]
+            return {'check_runs': [dict(check) for check in self.checks if check['name'] == name]}
+        if method == 'POST':
+            check = dict(body, id=self.next_id, check_suite={'id': 99}, app={'slug': 'github-actions'})
+            self.next_id += 1
+            self.checks.append(check)
+            return check
+        check = next(check for check in self.checks if endpoint == f'check-runs/{check["id"]}')
+        status = check['status']
+        check.update(body)
+        if status == 'completed':
+            check['status'] = status
+        return check
 
 
 class LiveTests(unittest.TestCase):
+    def test_real_api_probe_exercises_the_production_reporter_and_cleans_up(self):
+        github = GitHub()
+        github.checks.clear()
+        env = dict(GITHUB_REPOSITORY=live.REPO, GITHUB_REF='refs/heads/main',
+                   GITHUB_SHA=SHA, GITHUB_RUN_ID='12', GITHUB_RUN_ATTEMPT='1', RUNNER_TEMP='/nonexistent')
+        with patch.dict('os.environ', env), patch.object(probe, 'api', github.request):
+            with redirect_stdout(io.StringIO()):
+                probe.main()
+        self.assertEqual(7, len(github.checks))
+        self.assertTrue(all(check['status'] == 'completed' and check['conclusion'] == 'neutral' and
+                            check['name'].startswith('API probe / ') for check in github.checks))
+
     def test_release_identity_survives_initialization_and_reporting(self):
         calls = []
 
@@ -38,10 +76,10 @@ class LiveTests(unittest.TestCase):
 
         def request(method, endpoint, body=None):
             calls.append((method, endpoint, body))
-            return {'id': 10 + len(calls)}
+            return {'id': 10 + len(calls), 'check_suite': {'id': 99}}
 
         ids = live.initialize(['eks'], SHA, 12, 2, request)
-        self.assertEqual({'overview', 'eks', '_nodes', '_parallel'}, set(ids))
+        self.assertEqual({'overview', 'eks', '_parallel'}, set(ids))
         for _, _, body in calls:
             self.assertEqual(SHA, body['head_sha'])
             self.assertIn('/12/2/', body['external_id'])
@@ -71,83 +109,159 @@ class LiveTests(unittest.TestCase):
             reporter.update('Finished', state='failure', force=True)
             self.assertEqual(2, len(calls))
 
-    def test_capacity_waits_skip_aggregate_reads_and_parallelism_bounds_heartbeats(self):
-        calls = []
-        reporter = live.Reporter(dict(IDS, _parallel=9), SHA, 12, 1, 'eks',
-                                 lambda *args: calls.append(args), lambda: 100)
-        reporter.board = lambda: calls.append('board')
+    def test_capacity_waits_skip_aggregate_writes_and_parallelism_bounds_heartbeats(self):
+        github = GitHub()
+        reporter = live.Reporter(dict(IDS, _parallel=9), SHA, 12, 1, 'eks', github.request, lambda: 100)
         with patch.dict('os.environ', RUNNER_TEMP='/nonexistent'):
             reporter.update('Waiting for sandbox capacity')
             self.assertEqual(400, reporter.next_update)
-            self.assertEqual(1, len(calls))
+            self.assertEqual(['GET', 'GET', 'PATCH'], [call[0] for call in github.calls])
+            github.calls.clear()
             reporter.update('Launching worker', force=True)
-            self.assertEqual(280, reporter.next_update)
-            self.assertEqual('board', calls[-1])
+            self.assertEqual(316, reporter.next_update)
+            self.assertEqual(['GET', 'GET', 'PATCH', 'PATCH'], [call[0] for call in github.calls])
 
-    def test_board_accepts_only_its_owned_check_and_stays_running_until_final_verification(self):
+    def test_full_matrix_heartbeat_bounds_shared_api_usage(self):
+        github = GitHub()
+        checks = dict.fromkeys(['overview', *live.SUITES])
+        checks.update(IDS, _parallel=2)
+        reporter = live.Reporter(checks, SHA, 12, 1, 'eks', github.request, lambda: 0)
+        with patch.dict('os.environ', RUNNER_TEMP='/nonexistent'):
+            reporter.update('CodeBuild BUILD')
+        self.assertLessEqual(len(github.calls) * 2 * 3600 / reporter.next_update, 600)
+
+    def test_name_lookup_stops_at_its_history_bound(self):
         calls = []
-        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks')
-        check = dict(id=11, head_sha=SHA, external_id=live.identity(12, 1, 'eks'),
-                     app={'slug': 'github-actions'}, output=live.fields(live.initial('eks')))
 
-        def request(method, endpoint, body=None):
-            calls.append((method, endpoint, body))
-            return graph(check)
+        def request(*args):
+            calls.append(args)
+            return {'check_runs': [{}] * 100}
 
-        reporter.request = request
+        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', request)
+        with self.assertRaisesRegex(ValueError, 'page bound'):
+            reporter.refresh()
+        self.assertEqual(10, len(calls))
+
+    def test_board_accepts_only_its_owned_checks_and_stays_running_until_final_verification(self):
+        github = GitHub()
+        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', github.request)
         reporter.board()
-        self.assertNotIn('conclusion', calls[-1][2])
-        check['head_sha'] = 'b' * 40
+        self.assertNotIn('conclusion', github.calls[-1][2])
+        github.checks[1]['head_sha'] = 'b' * 40
         with self.assertRaisesRegex(ValueError, 'provenance'):
             reporter.board()
 
-    def test_null_graphql_provenance_is_rejected_without_stopping_the_worker(self):
-        node = dict(databaseId=11, externalId=live.identity(12, 1, 'eks'), summary='', checkSuite=None)
-
-        def request(method, endpoint, body=None):
-            return {'data': {'nodes': [node]}}
-
-        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', request)
+    def test_null_provenance_is_rejected_without_stopping_the_worker(self):
+        github = GitHub()
+        github.checks[1]['head_sha'] = None
+        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', github.request)
         with patch.dict('os.environ', RUNNER_TEMP='/nonexistent'), redirect_stdout(io.StringIO()) as output:
             reporter.update('CodeBuild BUILD')
         self.assertIn('Live report update unavailable', output.getvalue())
-        node['checkSuite'] = dict(commit={'oid': SHA}, app=None)
+        github.checks[1]['head_sha'] = SHA
+        github.checks[1]['app'] = None
         with self.assertRaisesRegex(ValueError, 'provenance'):
             reporter.board()
 
     def test_final_missing_evidence_cannot_turn_green(self):
-        calls = []
+        github = GitHub()
         row = dict(suite='eks', state='unknown', tests=None, cleanup='unknown', cache=None,
                    evidenceAttempt=None, logs='https://github.com', artifact=None)
-        live.finalize(IDS, [row], 12, 1, SHA, SHA, lambda *args: calls.append(args))
+        live.finalize(IDS, [row], 12, 1, SHA, SHA, github.request)
+        writes = [call for call in github.calls if call[0] == 'PATCH']
         self.assertTrue(all(call[2]['status'] == 'completed' and call[2]['conclusion'] == 'failure'
-                            for call in calls))
-        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', lambda *args: calls.append(args))
-        reporter.board = lambda: None
+                            for call in writes))
+        github = GitHub()
+        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', github.request)
         with patch.dict('os.environ', RUNNER_TEMP='/nonexistent'):
             reporter.update('Finished', state='success', force=True)
-        self.assertEqual('failure', calls[-1][2]['conclusion'])
+        self.assertEqual('failure', github.checks[1]['conclusion'])
 
-    def test_failed_job_reruns_can_reuse_checks_from_the_successful_selector(self):
-        record = live.initial('eks')
-        check = dict(id=11, head_sha=SHA, external_id=live.identity(12, 1, 'eks'),
-                     app={'slug': 'github-actions'}, output=live.fields(record))
-        reporter = live.Reporter(IDS, SHA, 12, 2, 'eks',
-                                 lambda *_: graph(check))
+    def test_failed_job_reruns_create_fresh_checks_and_watch_reuses_them(self):
+        github = GitHub()
+        for check in github.checks:
+            check.update(status='completed', conclusion='failure')
+        reporter = live.Reporter(IDS, SHA, 12, 2, 'eks', github.request)
+        with patch.dict('os.environ', RUNNER_TEMP='/nonexistent'):
+            reporter.update('Launching worker', force=True)
+        self.assertEqual(4, len(github.checks))
+        self.assertEqual('completed', github.checks[1]['status'])
+        self.assertEqual('in_progress', github.checks[3]['status'])
+        self.assertEqual(live.identity(12, 2, 'eks'), github.checks[3]['external_id'])
+        watcher = live.Reporter(IDS, SHA, 12, 2, 'eks', github.request)
+        with patch.dict('os.environ', RUNNER_TEMP='/nonexistent'):
+            watcher.update('CodeBuild BUILD', force=True)
+        self.assertEqual(4, len(github.checks))
+        self.assertEqual(13, watcher.checks['eks'])
+
+    def test_newer_attempt_checks_reject_delayed_updates(self):
+        github = GitHub()
+        github.checks[1]['external_id'] = live.identity(12, 3, 'eks')
+        reporter = live.Reporter(IDS, SHA, 12, 2, 'eks', github.request)
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            reporter.board()
+        self.assertTrue(all(call[0] == 'GET' for call in github.calls))
+
+    def test_old_selector_names_still_support_fresh_retry_discovery(self):
+        github = GitHub()
+        for check in github.checks:
+            check['name'] = check['name'].rsplit(' / ', 1)[0]
+        old = dict(IDS, _nodes={'eks': 'legacy-node'}, _check_suite=99)
+        reporter = live.Reporter(old, SHA, 12, 2, 'eks', github.request)
         reporter.board()
-        check['external_id'] = live.identity(12, 3, 'eks')
-        with self.assertRaises(ValueError):
+        self.assertEqual(4, len(github.checks))
+        watcher = live.Reporter(old, SHA, 12, 2, 'eks', github.request)
+        watcher.board()
+        self.assertEqual(4, len(github.checks))
+
+    def test_foreign_checks_are_ignored_and_wrong_record_attempt_is_rejected(self):
+        github = GitHub()
+        github.checks.append(dict(github.checks[1], id=20, external_id=live.identity(13, 1, 'eks'),
+                                  head_sha='b' * 40))
+        reporter = live.Reporter(IDS, SHA, 12, 1, 'eks', github.request)
+        reporter.board()
+        self.assertEqual(11, reporter.checks['eks'])
+        github.checks[1]['output'] = live.fields(live.initial('eks', 2))
+        with self.assertRaisesRegex(ValueError, 'suite state'):
             reporter.board()
 
-    def test_final_records_remain_readable_by_rerun_reporters(self):
-        calls = []
+    def test_final_rerun_preserves_prior_suite_evidence_and_finishes_new_overview(self):
+        github = GitHub()
+        row = dict(suite='eks', state='success',
+                   tests={'tests': 1, 'passed': 1, 'failures': 0, 'errors': 0, 'skipped': 0},
+                   cleanup='success', cache=None, evidenceAttempt=1, logs='https://github.com', artifact=None)
+        live.finalize(IDS, [row], 12, 1, SHA, SHA, github.request)
+        old = dict(github.checks[1])
+        github.calls.clear()
+        live.finalize(IDS, [row], 12, 2, SHA, SHA, github.request)
+        self.assertEqual(old, github.checks[1])
+        self.assertEqual(3, len(github.checks))
+        self.assertEqual('success', github.checks[2]['conclusion'])
+        self.assertEqual(live.identity(12, 2, 'overview'), github.checks[2]['external_id'])
+
+    def test_concurrent_retry_overviews_are_reconciled_without_stuck_checks(self):
+        github = GitHub()
+        for check in github.checks:
+            check.update(status='completed', conclusion='failure')
+        snapshot = [dict(check) for check in github.checks]
+        live.Reporter(IDS, SHA, 12, 2, '', github.request).refresh()
+
+        def stale_request(method, endpoint, body=None):
+            if method == 'GET':
+                name = parse_qs(urlsplit(endpoint).query)['check_name'][0]
+                return {'check_runs': [check for check in snapshot if check['name'] == name]}
+            return github.request(method, endpoint, body)
+
+        live.Reporter(IDS, SHA, 12, 2, '', stale_request).refresh()
+        self.assertEqual(4, len(github.checks))
+        self.assertTrue(all(check['status'] == 'in_progress' for check in github.checks[2:]))
         row = dict(suite='eks', state='unknown', tests=None, cleanup='unknown', cache=None,
                    evidenceAttempt=None, logs='https://github.com', artifact=None)
-        live.finalize(IDS, [row], 12, 1, SHA, SHA, lambda *args: calls.append(args))
-        check = dict(id=11, head_sha=SHA, external_id=live.identity(12, 1, 'eks'),
-                     app={'slug': 'github-actions'}, output=calls[0][2]['output'])
-        reporter = live.Reporter(IDS, SHA, 12, 2, 'eks', lambda *_: graph(check))
-        reporter.board()
+        live.finalize(IDS, [row], 12, 2, SHA, SHA, github.request)
+        self.assertTrue(all(check['status'] == 'completed' for check in github.checks))
+        self.assertEqual('neutral', github.checks[2]['conclusion'])
+        self.assertEqual('failure', github.checks[3]['conclusion'])
+        self.assertIn('does not confirm', github.checks[2]['output']['summary'])
 
     def test_cancelled_rerun_uses_prior_approved_pr_plan(self):
         run = dict(id=12, run_attempt=2, path='.github/workflows/aws-integration.yml',

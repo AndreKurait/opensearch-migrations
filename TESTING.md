@@ -78,12 +78,18 @@ gh workflow run aws-integration.yml --ref main \
 - The PR commit receives one `aws-integration/<suite>` status per suite. Open **Details** for the GitHub Actions run. The watch job streams CodeBuild logs to the Actions log and lists case outcomes in its job summary. Download `aws-<suite>-<attempt>` for the JUnit report and machine-readable summary. A long job hands its CloudWatch cursor to the next GitHub runner.
 - Open **AWS live overview** in the commit's checks for the selected suites, worker
   phases, test evidence, cache counters and independent cleanup status. Existing
-  trusted watchers update it about once a minute while running; GitHub's workflow
+  trusted watchers update it periodically while running; GitHub's workflow
   graph shows queued jobs and their logs stream more frequently. This uses GitHub
   authentication and requires no AWS credentials for viewers. Reporting outages
   do not stop workers. Capacity waits update every five minutes; active heartbeat
-  frequency scales with the global worker limit to bound GitHub API usage. The
-  observer never treats log text as a successful test.
+  frequency scales with the global worker limit and selected suite count to bound
+  GitHub API usage (about one to three minutes at the current two-worker limit). The
+  observer never treats log text as a successful test. Each retry creates fresh
+  checks with run-specific names on the reviewed commit; completed checks retain
+  their original result. Start and watch jobs discover the same attempt's checks
+  by commit and name, then verify their app, run ID and attempt.
+  Concurrently created duplicates are closed as superseded without claiming
+  test success or cleanup.
 - The final **AWS test overview** job verifies the suite artifacts and reconciles
   the live checks. Its summary links directly to worker logs and reports; the
   `aws-overview-<attempt>` artifact contains an offline HTML report with search and
@@ -95,8 +101,9 @@ gh workflow run aws-integration.yml --ref main \
 
 - Cancelling an approved run marks each suite still pending for that attempt as cancelled. When you rerun failed jobs, the suite’s **Details** link points to the attempt that produced the new result.
 
-The manual **Verify live reporting APIs** workflow checks completed-check reopening
-and GraphQL state retrieval with the actual workflow token, without AWS access.
+The manual **Verify live reporting APIs** workflow exercises fresh retry checks,
+preservation of completed results, and start/watch discovery using the actual
+workflow token, without AWS access.
 
 The live view uses GitHub's [updatable check runs](https://docs.github.com/en/rest/checks/runs)
 rather than a dashboard service or a polling job that holds another runner.

@@ -36,7 +36,7 @@ jobs:
       # END generated network guard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
-      - name: Verify completed checks reopen and GraphQL preserves their state
+      - name: Verify fresh retry checks and start-to-watch handoff
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/controller/probe.py

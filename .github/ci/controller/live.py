@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+from urllib.parse import urlencode
 
 from capacity import REPO
 from report import LABELS, cache_counts, cache_text, counts, markdown, source_text, test_text
@@ -21,7 +22,7 @@ PHASES = {'integration suite', 'cluster configuration', 'NextGen collection depl
 
 
 def api(method, endpoint, body=None):
-    args = ['gh', 'api', '--method', method, endpoint if endpoint == 'graphql' else f'repos/{REPO}/{endpoint}']
+    args = ['gh', 'api', '--method', method, f'repos/{REPO}/{endpoint}']
     if body is not None:
         args.extend(['--input', '-'])
     return json.loads(subprocess.check_output(
@@ -31,6 +32,11 @@ def api(method, endpoint, body=None):
 
 def identity(run, attempt, suite):
     return f'aws-live/{run}/{attempt}/{suite}'
+
+
+def check_name(suite, run):
+    label = 'AWS live overview' if suite == 'overview' else f'Live AWS / {suite}'
+    return f'{label} / {run}'
 
 
 def validate_record(record):
@@ -67,6 +73,25 @@ def initial(suite, attempt=1):
                 updated=datetime.now(timezone.utc).isoformat(timespec='seconds'), lastLog=0)
 
 
+def create_check(suite, suites, sha, run, attempt, release, request):
+    summary = '\n'.join([
+        f'**Live AWS execution** · tested {source_text(sha, release)} · attempt {attempt}', '',
+        '| Suite | Result | Current phase |', '| --- | --- | --- |',
+        *(f'| {name} | ⏳ Queued | Approved; waiting for capacity |' for name in suites),
+        '', 'This view updates while AWS runs. The workflow graph links to streamed logs.',
+    ]) + MARKER + json.dumps(dict(attempt=attempt)) + '-->'
+    body = dict(head_sha=sha, details_url=f'https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}',
+                name=check_name(suite, run),
+                external_id=identity(run, attempt, suite),
+                status='in_progress' if suite == 'overview' else 'queued',
+                output=dict(title='AWS tests approved', summary=summary)
+                if suite == 'overview' else fields(initial(suite, attempt)))
+    result = request('POST', 'check-runs', body)
+    if type(result.get('id')) is not int or result['id'] < 1:
+        raise ValueError('GitHub returned an invalid check ID')
+    return dict(body, **result)
+
+
 def initialize(suites, sha, run, attempt, request=api, created=None, parallel=2, release=''):
     if (type(parallel) is not int or not 1 <= parallel <= 128 or
             not re.fullmatch(SHA, sha) or type(run) is not int or run < 1 or
@@ -75,29 +100,13 @@ def initialize(suites, sha, run, attempt, request=api, created=None, parallel=2,
         raise ValueError('Invalid live check plan')
     if release and not re.fullmatch(RELEASE, release):
         raise ValueError('Invalid release version')
-    base = dict(head_sha=sha, details_url=f'https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}')
     checks = dict.fromkeys(['overview', *suites])
-    checks.update(_nodes={}, _parallel=parallel)
+    checks['_parallel'] = parallel
     if release:
         checks['_release'] = release
-    approved = dict(title='AWS tests approved', summary='\n'.join([
-        f'**Live AWS execution** · tested {source_text(sha, release)} · attempt {attempt}', '',
-        '| Suite | Result | Current phase |', '| --- | --- | --- |',
-        *(f'| {name} | ⏳ Queued | Approved; waiting for capacity |' for name in suites),
-        '', 'This view updates while AWS runs. The workflow graph links to streamed logs.',
-    ]) + MARKER + json.dumps(dict(attempt=attempt)) + '-->')
     for suite in ['overview', *suites]:
-        output = approved if suite == 'overview' else fields(initial(suite, attempt))
-        result = request('POST', 'check-runs', dict(
-            base, name='AWS live overview' if suite == 'overview' else f'Live AWS / {suite}',
-            external_id=identity(run, attempt, suite), status='in_progress' if suite == 'overview' else 'queued',
-            output=output,
-        ))
-        if type(result.get('id')) is not int or result['id'] < 1:
-            raise ValueError('GitHub returned an invalid check ID')
+        result = create_check(suite, suites, sha, run, attempt, release, request)
         checks[suite] = result['id']
-        if result.get('node_id'):
-            checks['_nodes'][suite] = result['node_id']
         if created is not None:
             created(checks)
     return checks
@@ -108,11 +117,11 @@ class Reporter:
         self.release = checks.get('_release', '')
         if not isinstance(self.release, str) or (self.release and not re.fullmatch(RELEASE, self.release)):
             raise ValueError('Invalid release version')
-        self.nodes = dict(checks.get('_nodes', {}))
         self.parallel = checks.get('_parallel', 2)
         if type(self.parallel) is not int or not 1 <= self.parallel <= 128:
             raise ValueError('Invalid live reporter capacity')
-        checks = {key: value for key, value in checks.items() if key not in {'_nodes', '_parallel', '_release'}}
+        checks = {key: value for key, value in checks.items()
+                  if key not in {'_nodes', '_check_suite', '_parallel', '_release'}}
         if checks and (set(checks) - {'overview'} - set(SUITES) or
                        type(checks.get('overview')) is not int or checks['overview'] < 1 or
                        any(value is not None and (type(value) is not int or value < 1)
@@ -125,6 +134,54 @@ class Reporter:
         self.checks, self.sha, self.run, self.attempt, self.suite = checks, sha, run, attempt, suite
         self.request, self.clock, self.next_update = request, clock, 0
         self.record = initial(suite, attempt)
+
+    def refresh(self):
+        current = {}
+        owned = {}
+        for suite, identifier in self.checks.items():
+            # Run-specific names keep reads bounded independently of commit history.
+            query = urlencode(dict(check_name=check_name(suite, self.run), filter='all', per_page=100))
+            candidates = []
+            for page in range(1, 11):
+                response = self.request('GET', f'commits/{self.sha}/check-runs?{query}&page={page}')
+                candidates.extend(response['check_runs'])
+                if len(response['check_runs']) < 100:
+                    break
+            else:
+                raise ValueError('Live check history exceeded its page bound')
+            if not candidates and identifier:
+                # Support selectors published before check names included the run ID.
+                candidates.append(self.request('GET', f'check-runs/{identifier}'))
+            for check in candidates:
+                owner = re.fullmatch(rf'aws-live/{self.run}/([1-9][0-9]*)/{re.escape(suite)}',
+                                     check.get('external_id') or '')
+                if not owner:
+                    continue
+                if (check.get('head_sha') != self.sha or int(owner[1]) > self.attempt or
+                        (check.get('app') or {}).get('slug') != 'github-actions' or
+                        type(check.get('id')) is not int or check['id'] < 1):
+                    raise ValueError('Unexpected live check provenance')
+                owned.setdefault(suite, []).append(check)
+                old = current.get(suite)
+                if old is None or (int(owner[1]), check['id']) > (old['_attempt'], old['id']):
+                    current[suite] = dict(check, _attempt=int(owner[1]))
+        # GitHub cannot reopen completed checks. Start/watch jobs discover fresh
+        # checks by immutable commit, run-specific name, and verified external ID.
+        for suite in ['overview', *([self.suite] if self.suite else [])]:
+            if current.get(suite, {}).get('_attempt') != self.attempt:
+                check = create_check(suite, sorted(set(self.checks) - {'overview'}), self.sha,
+                                     self.run, self.attempt, self.release, self.request)
+                current[suite] = dict(check, _attempt=self.attempt)
+        for suite, check in current.items():
+            self.checks[suite] = check['id']
+            for old in owned.get(suite, []):
+                if old['id'] != check['id'] and old.get('status') != 'completed':
+                    self.request('PATCH', f'check-runs/{old["id"]}', dict(
+                        status='completed', conclusion='neutral',
+                        output=dict(title='Superseded AWS live check', summary=(
+                            f'Superseded by check {check["id"]} for attempt {check["_attempt"]}. '
+                            'This does not confirm test results or cleanup.'))))
+        return current
 
     @classmethod
     def from_env(cls):
@@ -148,7 +205,10 @@ class Reporter:
         if not force and now < self.next_update:
             return
         waiting = state == 'queued' or (phase is not None and 'capacity' in phase.lower())
-        self.next_update = now + (300 if waiting else max(60, 20 * self.parallel))
+        # Each heartbeat reads the named checks and writes at most two. Leave
+        # room in the repository token's hourly budget for launches and final reports.
+        period = max(300 if waiting else 60, 6 * self.parallel * (len(self.checks) + 2))
+        self.next_update = now + period
         if phase is not None:
             if not re.fullmatch(r'[A-Za-z0-9 _;.-]{1,100}', phase):
                 raise ValueError('Invalid public phase')
@@ -156,6 +216,7 @@ class Reporter:
         self.record.update(state=state, updated=datetime.now(timezone.utc).isoformat(timespec='seconds'))
         directory = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'aws-test-results'
         try:
+            current = self.refresh()
             for name, key in [('summary.json', 'tests'), ('dependency-cache-stats.json', 'cache')]:
                 file = directory / name
                 if file.is_file() and file.stat().st_size <= 8192:
@@ -170,45 +231,29 @@ class Reporter:
                 body['conclusion'] = 'failure' if self.record['state'] == 'unknown' else state
             self.request('PATCH', f'check-runs/{self.checks[self.suite]}', body)
             if not waiting or force:
-                self.board()
+                self.board(current)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError, KeyError):
             # A reporting outage must not stop a worker or bypass its test/cleanup checks.
             print('::warning::Live report update unavailable; worker logs and final reports remain authoritative.',
                   flush=True)
 
-    def board(self):
-        expected = {value: suite for suite, value in self.checks.items() if suite != 'overview' and value is not None}
+    def board(self, current=None):
+        current = self.refresh() if current is None else current
         records = {}
-        # One bounded GraphQL query reads only this run's known checks, regardless of commit history.
-        for identifier, suite in expected.items():
-            if suite not in self.nodes:
-                self.nodes[suite] = self.request('GET', f'check-runs/{identifier}')['node_id']
-        response = self.request('POST', 'graphql', dict(
-            query='query($ids:[ID!]!){nodes(ids:$ids){... on CheckRun{databaseId externalId summary '
-                  'checkSuite{commit{oid}app{slug}}}}}',
-            variables=dict(ids=[self.nodes[suite] for suite in expected.values()])))
-        for check in response['data']['nodes']:
-            if not isinstance(check, dict):
-                raise ValueError('Missing live check')
-            suite = expected.get(check.get('databaseId'))
-            if not suite:
-                raise ValueError('Unexpected live check ID')
-            owner = re.fullmatch(rf'aws-live/{self.run}/([1-9][0-9]*)/{re.escape(suite)}',
-                                 check.get('externalId', ''))
-            source = check.get('checkSuite') or {}
-            if ((source.get('commit') or {}).get('oid') != self.sha or not owner or
-                    int(owner[1]) > self.attempt or (source.get('app') or {}).get('slug') != 'github-actions'):
-                raise ValueError('Unexpected live check provenance')
-            text = check.get('summary') or ''
+        for suite, check in current.items():
+            if suite == 'overview':
+                continue
+            text = check.get('output', {}).get('summary') or ''
             if len(text) > 16384 or MARKER not in text or not text.endswith('-->'):
                 raise ValueError('Invalid live check state')
             record = validate_record(json.loads(text.rsplit(MARKER, 1)[1][:-3]))
-            if record['suite'] != suite or record['attempt'] > self.attempt:
+            if record['suite'] != suite or record['attempt'] != check['_attempt']:
                 raise ValueError('Invalid live suite state')
             records[suite] = record
-        records[self.suite] = self.record
+        if self.suite:
+            records[self.suite] = self.record
         lines = [f'**Live AWS execution** · tested {source_text(self.sha, self.release)}'
-                 ' · updates about once a minute', '',
+                 ' · updates while workers run', '',
                  '| Suite | Attempt | Result | Current phase | Tests | Cleanup |',
                  '| --- | --- | --- | --- | --- | --- |']
         base = f'https://github.com/{REPO}/actions/runs/{self.run}/attempts/{self.attempt}'
@@ -240,11 +285,13 @@ class Reporter:
 def finalize(checks, rows, run, attempt, sha, controller, request=api):
     if not checks:
         return
-    Reporter(checks, sha, run, attempt, '', request)
+    reporter = Reporter(checks, sha, run, attempt, '', request)
+    current = reporter.refresh()
     release = checks.get('_release', '')
     for row in rows:
-        identifier = checks.get(row['suite'])
-        if identifier:
+        check = current.get(row['suite'])
+        if check and check['_attempt'] == attempt:
+            identifier = check['id']
             conclusion = ('success' if row['state'] == 'success' else
                           'cancelled' if row['state'] == 'cancelled' else 'failure')
             record = dict(initial(row['suite'], attempt), state=row['state'],
@@ -257,7 +304,7 @@ def finalize(checks, rows, run, attempt, sha, controller, request=api):
                             summary=markdown([row], run, attempt, sha, controller, release) + marker),
             ))
     conclusion = 'success' if all(row['state'] == 'success' for row in rows) else 'failure'
-    request('PATCH', f'check-runs/{checks["overview"]}', dict(
+    request('PATCH', f'check-runs/{reporter.checks["overview"]}', dict(
         status='completed', conclusion=conclusion,
         output=dict(title='AWS tests: verified final results',
                     summary=markdown(rows, run, attempt, sha, controller, release)),
@@ -350,7 +397,7 @@ def main():
                 print(f'\n## Live AWS progress\n\n'
                       f'[Open the live overview](https://github.com/{REPO}/runs/{checks["overview"]})\n\n'
                       'The selected suites are visible immediately. Existing worker watchers update their '
-                      'phases and evidence about once a minute; the final report verifies every outcome.\n',
+                      'phases and evidence while workers run; the final report verifies every outcome.\n',
                       file=summary)
 
     initialize(suites, os.environ['SHA'], int(os.environ['GITHUB_RUN_ID']),

@@ -170,7 +170,7 @@ jobs:
   overview:
     name: AWS test overview
     needs: [select, test]
-    if: ${{ always() && needs.select.result == 'success' && needs.select.outputs.matrix != '[]' }}
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.matrix != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     cache-mode: none
