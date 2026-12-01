@@ -10,6 +10,9 @@ import render
 
 
 class Policy(unittest.TestCase):
+    def test_registry_k8s_regional_redirects_are_allowed(self):
+        self.assertIn('us-east4-docker.pkg.dev:443', render.POLICY['purposes']['oci'])
+
     def test_macos_helm_origin_is_allowed_only_outside_cache_only_mode(self):
         job = render.POLICY['jobs']['ci-jobs.yml/gradle-build-macos']
         step = render.guard(job, ({}, set()))
