@@ -211,8 +211,7 @@ class Worker:
     def cluster_name(self, stage):
         return f'migration-eks-cluster-{stage}-{self.region}'
 
-    def aws(self, *args):
-        # Keep errors for the not-found tests in cleanup and emit them for access denials.
+    def aws(self, *args, allow_missing=False):
         try:
             output = command(
                 self.awscli,
@@ -225,6 +224,18 @@ class Worker:
                 stderr=subprocess.PIPE,
             )
         except subprocess.CalledProcessError as error:
+            message = error.stderr or ''
+            missing = (
+                args[:2] == ('cloudformation', 'describe-stacks') and
+                'ValidationError' in message and 'does not exist' in message
+            ) or (
+                args[:2] == ('s3api', 'head-bucket') and
+                ('(404)' in message or 'NoSuchBucket' in message)
+            )
+            if allow_missing and missing:
+                flag = '--stack-name' if args[0] == 'cloudformation' else '--bucket'
+                print(f'Already absent: {args[args.index(flag) + 1]}', flush=True)
+                return None
             print(error.stderr, file=sys.stderr, flush=True)
             raise
         return json.loads(output) if output else {}
@@ -727,12 +738,8 @@ class Worker:
                 print('No CloudWatch events have arrived via the VPC endpoint.', flush=True)
 
     def describe_stack(self, stack):
-        try:
-            return self.aws('cloudformation', 'describe-stacks', '--stack-name', stack)['Stacks'][0]
-        except subprocess.CalledProcessError as error:
-            if 'ValidationError' in error.stderr and 'does not exist' in error.stderr:
-                return None
-            raise
+        result = self.aws('cloudformation', 'describe-stacks', '--stack-name', stack, allow_missing=True)
+        return result['Stacks'][0] if result else None
 
     def remove_stack(self, stack):
         info = self.describe_stack(stack)
@@ -894,12 +901,8 @@ class Worker:
         """Recover the Helm-created bucket if cancellation interrupted its pre-delete hook."""
         bucket = f'migrations-default-{self.account}-{stage}-{self.region}'
         args = ('--bucket', bucket, '--expected-bucket-owner', self.account)
-        try:
-            self.aws('s3api', 'head-bucket', *args)
-        except subprocess.CalledProcessError as error:
-            if '(404)' in error.stderr or 'NoSuchBucket' in error.stderr:
-                return
-            raise
+        if self.aws('s3api', 'head-bucket', *args, allow_missing=True) is None:
+            return
         # Re-read the first page after deletion to avoid losing the page marker we just removed.
         while True:
             page = self.aws('s3api', 'list-object-versions', *args, '--max-keys', '1000', '--no-paginate')

@@ -101,6 +101,7 @@ test('an archive response interrupted before extraction rejects only that restor
   const destination = path.join(dir, 'dest');
   await assert.rejects(safeRestore([member], 'wanted', [], {
     destination,
+    delay: async () => {},
     download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: signed}),
     request: async () => new Response(new ReadableStream({
       start(controller) { controller.error(new TypeError('terminated')); },
@@ -116,9 +117,42 @@ test('retries an interrupted cache archive and verifies the replacement stream',
   let attempts = 0;
   await safeRestore([member], 'wanted', [], {
     destination,
+    delay: async () => {},
     download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: signed}),
     request: async () => new Response(++attempts === 1 ? data.subarray(0, 12) : data),
   });
   assert.equal(attempts, 2);
   assert.equal(await fs.readFile(destination, 'utf8'), 'ordinary public cache bytes');
+});
+
+test('backs off through transient archive outages and bounds Retry-After', async (t) => {
+  const {dir, member, source} = await fixture(t);
+  const delays = [];
+  let attempts = 0;
+  await safeRestore([member], 'wanted', [], {
+    destination: path.join(dir, 'restored'),
+    download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: signed}),
+    delay: async milliseconds => delays.push(milliseconds),
+    request: async () => ++attempts < 5 ?
+      new Response('unavailable', {status: 503, headers: {'Retry-After': attempts === 1 ? '120' : 'invalid'}}) :
+      new Response(await fs.readFile(source)),
+  });
+  assert.equal(attempts, 5);
+  assert.deepEqual(delays, [30_000, 2000, 4000, 8000]);
+  assert.equal(await fs.readFile(path.join(dir, 'restored'), 'utf8'), 'ordinary public cache bytes');
+});
+
+test('persistent archive outages stop after five attempts', async (t) => {
+  const {dir, member} = await fixture(t);
+  let attempts = 0;
+  const delays = [];
+  await assert.rejects(safeRestore([member], 'wanted', [], {
+    destination: path.join(dir, 'restored'),
+    download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: signed}),
+    delay: async milliseconds => delays.push(milliseconds),
+    request: async () => { attempts++; return new Response('unavailable', {status: 503}); },
+  }), /HTTP_503/);
+  assert.equal(attempts, 5);
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000]);
+  await assert.rejects(fs.stat(path.join(dir, 'restored')), {code: 'ENOENT'});
 });

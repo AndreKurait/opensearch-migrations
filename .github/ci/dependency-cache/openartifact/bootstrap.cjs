@@ -8,7 +8,12 @@ const exec = promisify(execFile);
 
 async function serviceImages(mode) {
   const key = process.env.CI_SERVICE_IMAGE_CACHE_KEY;
-  if (!key) return;
+  if (!key) {
+    if (process.env.GITHUB_ACTIONS === 'true' && process.env.CI_DEPENDENCY_STRICT_READ === '1')
+      throw Object.assign(new Error('Strict replay requires the protected service image cache key'),
+        {code: 'SERVICE_IMAGE_CACHE_REQUIRED'});
+    return;
+  }
   const dir = path.join(process.env.RUNNER_TEMP, 'dependency-service-images');
   const archive = path.join(dir, 'images.tar');
   const ids = Object.fromEntries(Object.entries(images).map(([name, pin]) => [name, pin[process.env.RUNNER_ARCH]]));

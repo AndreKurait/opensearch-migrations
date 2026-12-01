@@ -234,7 +234,7 @@ def config():
     return cfg
 
 
-def admit(suite, call, cfg, wait_seconds=4 * 3600):
+def admit(suite, call, cfg, wait_seconds=4 * 3600, on_wait=None):
     deadline = time.monotonic() + wait_seconds
     limits = quotas(call)
     while True:
@@ -243,6 +243,8 @@ def admit(suite, call, cfg, wait_seconds=4 * 3600):
         if not short:
             return
         print('Waiting for capacity in ' + ', '.join(short), flush=True)
+        if on_wait is not None:
+            on_wait()
         if time.monotonic() >= deadline:
             raise RuntimeError('Sandbox capacity is still occupied; rerun this suite when resources are available')
         time.sleep(60)

@@ -64,6 +64,7 @@ jobs:
       contents: read
       pull-requests: read
       statuses: write
+      checks: write
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       ref: ${{ steps.plan.outputs.ref }}
@@ -71,16 +72,19 @@ jobs:
       release: ${{ steps.plan.outputs.release }}
       pr: ${{ steps.plan.outputs.pr }}
       parameters: ${{ steps.plan.outputs.parameters }}
+      live-checks: ${{ steps.live.outputs.checks }}
     steps:
       # BEGIN generated network guard
-      - name: Restrict runner and container egress
+      - &network_1
+        name: Restrict runner and container egress
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
-      - name: Enforce Linux network policy before candidate checkout
+      - &enforce_unprivileged
+        name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
         env:
@@ -126,6 +130,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/controller/status.py pending
+      - name: Create the live suite checks
+        id: live
+        if: steps.plan.outputs.matrix != '[]'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.plan.outputs.sha }}
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+          PARALLEL: ${{ steps.plan.outputs.live_parallel }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+        run: python3 .github/ci/controller/live.py
   test:
     needs: select
     if: needs.select.outputs.matrix != '[]'
@@ -139,10 +154,12 @@ jobs:
       id-token: write
       statuses: write
       actions: write
+      checks: write
     uses: ./.github/workflows/aws-suite-publication.yml
     secrets:
       AWS_CI_CONFIG: ${{ secrets.AWS_CI_CONFIG }}
     with:
+      live-checks: ${{ needs.select.outputs.live-checks }}
       sha: ${{ needs.select.outputs.sha }}
       ref: ${{ needs.select.outputs.ref }}
       pr: ${{ needs.select.outputs.pr }}
@@ -150,3 +167,34 @@ jobs:
       lane: ${{ matrix.lane }}
       parameters: ${{ needs.select.outputs.parameters }}
       release: ${{ needs.select.outputs.release }}
+  overview:
+    name: AWS test overview
+    needs: [select, test]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.matrix != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions: {contents: read, actions: read, checks: write}
+    steps:
+      # BEGIN generated network guard
+      - *network_1
+      - *enforce_unprivileged
+      # END generated network guard
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
+      - name: Reconcile test, cache and cleanup evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.select.outputs.matrix }}
+          SHA: ${{ needs.select.outputs.sha }}
+          CONTROLLER_SHA: ${{ github.workflow_sha }}
+          LIVE_CHECKS: ${{ needs.select.outputs.live-checks }}
+          RELEASE: ${{ needs.select.outputs.release }}
+        run: python3 .github/ci/controller/overview.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: aws-overview-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aws-overview/
+          if-no-files-found: error
+          retention-days: 30

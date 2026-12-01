@@ -288,6 +288,10 @@ jobs:
           pipenv run test
           pipenv run coverage xml
 
+      - name: Verify cluster workflow plugin routing
+        if: matrix.py-project == 'migrationConsole/lib/console_link'
+        run: pipenv run python -m pytest ../integ_test/tests/test_cluster_workflows.py
+
       - name: Get Sanitized Name
         env:
           PY_PROJECT: ${{ matrix.py-project }}
@@ -361,6 +365,7 @@ jobs:
       - run: python3 -m unittest discover -s .github/ci/controller -v
       - run: python3 -m unittest discover -s .github/ci/aws -v
       - run: python3 -m unittest discover -s .github/ci/infra -v
+      - run: python3 -m unittest discover -s .github/ci/dependency-cache -p 'test_*.py' -v
 
   gradle-repository-tests:
     if: *run_ci

@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -21,6 +22,20 @@ BUILD = build.PROJECT + ':12345678-1234-1234-1234-1234567890ab'
 
 
 class ApprovalTests(unittest.TestCase):
+    def test_reusable_execution_gates_accept_every_controller_event(self):
+        workflows = Path(__file__).resolve().parents[2] / 'workflows'
+        expected = {'push', 'issue_comment', 'workflow_run', 'workflow_dispatch', 'schedule'}
+        trusted = f"github.workflow_ref == '{REPO}/.github/workflows/aws-integration.yml@{REF}'"
+        for name in ('aws-suite.yml', 'aws-watch.yml', 'aws-suite-publication.yml'):
+            with self.subTest(workflow=name):
+                body = (workflows / name).read_text()
+                gates = re.findall(r'^    if: >-\n((?:      .*\n)+)', body, re.MULTILINE)
+                gates = [gate for gate in gates if 'github.event_name' in gate]
+                self.assertEqual(1, len(gates), 'Expected one trusted-controller execution gate')
+                for gate in gates:
+                    self.assertIn(trusted, gate)
+                    self.assertEqual(expected, set(re.findall(r"github.event_name == '([^']+)'", gate)))
+
     def setUp(self):
         self.pr = dict(state='open', head={'sha': SHA, 'repo': {'full_name': 'contributor/fork'}},
                        base={'repo': {'full_name': REPO}, 'ref': 'main'}, labels=[])

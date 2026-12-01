@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {Readable, Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
+const {setTimeout: sleep} = require('node:timers/promises');
 const {pathToFileURL} = require('node:url');
 const {onHostedMac, requestGitHub} = require('./darwin-cache-transport.cjs');
 
@@ -135,7 +136,8 @@ async function safeRestore(
   paths,
   primaryKey,
   restoreKeys = [],
-  {lookupOnly = false, maxBytes = INDEX_BYTES, destination, download = cacheDownload, request = downloadArchive} = {},
+  {lookupOnly = false, maxBytes = INDEX_BYTES, destination, download = cacheDownload,
+    request = downloadArchive, delay = sleep} = {},
 ) {
   if (paths.length !== 1 || !validMember(paths[0]))
     throw new Error('Expected a single relative cache member');
@@ -149,16 +151,23 @@ async function safeRestore(
   if (lookupOnly) return response.matchedKey;
   const url = new URL(response.signedDownloadUrl);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid cache archive URL');
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    let retryAfter = 0;
     try {
       const data = await request(url, {redirect: 'error', signal: AbortSignal.timeout(15 * 60 * 1000)});
-      if (!data.ok || !data.body) throw Object.assign(new Error('Cache archive HTTP error'), {code:`HTTP_${data.status}`});
+      if (!data.ok || !data.body) {
+        const header = data.headers.get('retry-after');
+        retryAfter = header === null ? 0 :
+          /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+        await data.body?.cancel();
+        throw Object.assign(new Error('Cache archive HTTP error'), {code:`HTTP_${data.status}`});
+      }
       await extractOne(data.body, paths[0], destination || path.resolve(paths[0]), maxBytes);
       break;
     } catch (error) {
       const failure = safeFailure(url.hostname, 'archive', error);
-      if (attempt === 3 || error.code === 'EEXIST' || /^HTTP_4(?!08|29)/.test(error.code)) throw failure;
-      await new Promise(resolve => setTimeout(resolve, attempt * 250));
+      if (attempt === 5 || error.code === 'EEXIST' || /^HTTP_4(?!08|29)/.test(error.code)) throw failure;
+      await delay(Math.min(30_000, Math.max(1000 * 2 ** (attempt - 1), Number.isFinite(retryAfter) ? retryAfter : 0)));
     }
   }
   return response.matchedKey;

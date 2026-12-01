@@ -407,6 +407,10 @@
       ],
       "nativePrivileges": false
     },
+    "aws-cancelled-status.yml/close-live": {
+      "purposes": ["github"],
+      "nativePrivileges": false
+    },
     "aws-pr-label.yml/signal": {
       "delegates": "./.github/workflows/aws-pr-label-signal.yml"
     },
@@ -414,10 +418,18 @@
       "purposes": ["github"],
       "nativePrivileges": false
     },
+    "aws-reporting-probe.yml/probe": {
+      "purposes": ["github"],
+      "nativePrivileges": false
+    },
     "aws-integration.yml/select": {
       "purposes": [
         "github"
       ],
+      "nativePrivileges": false
+    },
+    "aws-integration.yml/overview": {
+      "purposes": ["github"],
       "nativePrivileges": false
     },
     "aws-integration.yml/test": {
@@ -470,14 +482,7 @@
       "delegates": "opensearch-project/opensearch-build/.github/workflows/backport-pr.yml@be3c490f863e26ba1ed4377c142a3b8c1859567f"
     },
     "dependency-cache-check.yml/protocol": {
-      "purposes": [
-        "github",
-        "bootstrap",
-        "ubuntu",
-        "package",
-        "oci",
-        "kubernetes"
-      ],
+      "purposes": ["github"],
       "nativePrivileges": true
     },
     "dependency-cache-check.yml/record": {
@@ -664,6 +669,12 @@
         "bootstrap",
         "package"
       ]
+    },
+    "dependency-cache-retention.yml/retire": {
+      "purposes": [
+        "github"
+      ],
+      "nativePrivileges": false
     }
   },
   "version": "v2.21.1"

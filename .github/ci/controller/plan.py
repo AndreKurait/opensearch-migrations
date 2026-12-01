@@ -127,6 +127,7 @@ if __name__ == '__main__':
     slots = lanes(config()['room']) if selected else {}
     if any(s not in slots for s in selected):
         raise ValueError('Sandbox capacity cannot fit this selection; refresh AWS_CI_CONFIG after capacity changes')
+    result['live_parallel'] = max(slots.values(), default=1)
     result['matrix'] = json.dumps([dict(suite=s, lane=slots[s]) for s in selected])
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         for key, value in result.items():

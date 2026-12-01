@@ -76,7 +76,42 @@ gh workflow run aws-integration.yml --ref main \
 - `byos` and `aoss` (including `aoss-timeseries` and `aoss-vector`) are temporarily skipped until the original snapshots are available in the sandbox region’s fixture bucket. Requests for these suites are recorded as skips in the workflow summary. `cdc-aoss` creates its own data and remains enabled.
 - `cdc-tests` selects the three CDC suites. Use a comma-separated selection such as `cfn-import,cdc-tests` on a PR comment or manual dispatch to queue several suites in one run. Each selected suite runs once. Set `release` to a published numeric version such as `3.4.2` to exercise the release source and assets. The k6 canary builds its images from the release source. All nine suites run on pushes to `main` when automatic runs are enabled. Scheduled groups and the six-hour release canary are in [.github/ci/controller/plan.py](.github/ci/controller/plan.py).
 - The PR commit receives one `aws-integration/<suite>` status per suite. Open **Details** for the GitHub Actions run. The watch job streams CodeBuild logs to the Actions log and lists case outcomes in its job summary. Download `aws-<suite>-<attempt>` for the JUnit report and machine-readable summary. A long job hands its CloudWatch cursor to the next GitHub runner.
+- Open **AWS live overview** in the commit's checks for the selected suites, worker
+  phases, test evidence, cache counters and independent cleanup status. Existing
+  trusted watchers update it periodically while running; GitHub's workflow
+  graph shows queued jobs and their logs stream more frequently. This uses GitHub
+  authentication and requires no AWS credentials for viewers. Reporting outages
+  do not stop workers. Capacity waits update every five minutes; active heartbeat
+  frequency scales with the global worker limit and selected suite count to bound
+  GitHub API usage (about one to three minutes at the current two-worker limit). The
+  observer never treats log text as a successful test. Each retry creates fresh
+  checks with run-specific names on the reviewed commit; completed checks retain
+  their original result. Start and watch jobs discover the same attempt's checks
+  by commit and name, then verify their app, run ID and attempt.
+  Concurrently created duplicates are closed as superseded without claiming
+  test success or cleanup.
+- The final **AWS test overview** job verifies the suite artifacts and reconciles
+  the live checks. Its summary links directly to worker logs and reports; the
+  `aws-overview-<attempt>` artifact contains an offline HTML report with search and
+  filters, plus the same data as JSON. Source and controller revisions are shown
+  separately. Missing tests or cleanup evidence cannot produce a passing result,
+  and reports reused by a failed-job rerun retain their original attempt label.
+  A cancelled run closes only its own unfinished live checks and does not claim
+  that cleanup has completed.
+
 - Cancelling an approved run marks each suite still pending for that attempt as cancelled. When you rerun failed jobs, the suite’s **Details** link points to the attempt that produced the new result.
+
+The manual **Verify live reporting APIs** workflow exercises fresh retry checks,
+preservation of completed results, and start/watch discovery using the actual
+workflow token, without AWS access.
+
+The live view uses GitHub's [updatable check runs](https://docs.github.com/en/rest/checks/runs)
+rather than a dashboard service or a polling job that holds another runner.
+[Job summaries](https://docs.github.com/en/actions/reference/workflow-commands-for-github-actions#adding-a-job-summary)
+appear when jobs finish, so they provide the durable final view. The HTML artifact
+is a recorded snapshot, not a live connection to AWS. Routine diagnosis starts in
+GitHub; deeper investigation can use scoped read access to CloudWatch and the
+private worker artifacts.
 
 ### AWS identity and runner setup
 

@@ -5,6 +5,8 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: create-azurite-container-{{ .Release.Name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
   annotations:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "1"
@@ -17,6 +19,7 @@ spec:
     metadata:
       labels:
         app: azurite-container-create
+        app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       restartPolicy: Never
       containers:
@@ -24,6 +27,8 @@ spec:
           image: {{ .Values.azureStorageConfiguration.containerOperationImage }}
           imagePullPolicy: {{ .Values.azureStorageConfiguration.containerOperationImagePullPolicy }}
           env:
+            - name: AZURE_CORE_COLLECT_TELEMETRY
+              value: "false"
             - name: ACCOUNT_NAME
               value: {{ $account | quote }}
             - name: CONTAINER_NAME
@@ -42,8 +47,10 @@ spec:
               set -e
               CONN="DefaultEndpointsProtocol=http;AccountName=${ACCOUNT_NAME};AccountKey=${ACCOUNT_KEY};BlobEndpoint=${BLOB_ENDPOINT};"
               # Azurite has no seed directory like fake-gcs-server; repository-azure needs the container to exist.
+              # Finish a failed attempt before the Job deadline kills its pod and loses the logs.
+              # This hook only contacts the in-cluster emulator; CLI telemetry is unnecessary.
               for attempt in 1 2 3 4 5 6 7 8 9 10; do
-                if az storage container create --name "$CONTAINER_NAME" --connection-string "$CONN" -o json; then
+                if timeout 30s az storage container create --name "$CONTAINER_NAME" --connection-string "$CONN" -o json; then
                   exit 0
                 fi
                 echo "Azurite not ready (attempt $attempt/10); retrying in 5 seconds"

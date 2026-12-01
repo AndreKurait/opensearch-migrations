@@ -23,3 +23,15 @@ The protected launcher uses GitHub OIDC to start the `migrations-main-dependency
 ## Gradle task outputs
 
 Gradle workers use its standard `HttpBuildCache` at the broker’s `/gradle-build-cache/` endpoint. The package index and task outputs have independent namespaces. The Gradle task key identifies its inputs. A SHA-256 in the protected-main cache entry name verifies the returned output bytes. The broker accepts `PUT` only in a recording main job. PRs compile locally on an output miss and a direct PR `PUT` receives HTTP 403. Each job caps remote outputs at 128 MiB per task and 2 GiB on local disk. Outputs are visible to public PRs. Tasks that handle signing material, credentials or private data must remain non-cacheable. The protocol check compiles a small Java class on main and requires `compileJava FROM-CACHE` in a separate read job with a fresh Gradle home.
+
+## Optional output retention
+
+`Retire idle build outputs` runs daily on protected main. It deletes at most 200
+BuildKit or Gradle output entries whose creation and last restore are both more
+than 48 hours old, starting with the largest. It checks activity again immediately
+before each deletion. These optional outputs can be rebuilt after a miss.
+
+The job leaves dependency blobs, published indexes, main-worker receipts and
+bootstrap images intact. A manual dispatch defaults to a dry run; set `dry-run=false`
+to apply the same bounded policy. Retention reduces stored output bytes; it does
+not change GitHub billing budgets or bypass a cache-write spending limit.

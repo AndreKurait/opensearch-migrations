@@ -4,6 +4,8 @@ on:
     secrets:
       AWS_CI_CONFIG: {required: true}
     inputs:
+      live-checks: {type: string, default: '{}'}
+      sha: {type: string, required: true}
       build-id: {type: string, required: true}
       suite: {type: string, required: true}
       cursor: {type: string, default: ''}
@@ -19,7 +21,7 @@ jobs:
   watch:
     if: >-
       github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
+      (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'workflow_run' ||
       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     environment: aws-ci
     runs-on: ubuntu-24.04
@@ -27,6 +29,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      checks: write
     outputs:
       receipt: ${{ steps.watch.outputs.receipt }}
       state: ${{ steps.watch.outputs.state }}
@@ -74,6 +77,10 @@ jobs:
           AWS_RETRY_MODE: standard
           AWS_MAX_ATTEMPTS: 6
           AWS_CI_CONFIG: ${{ secrets.AWS_CI_CONFIG }}
+          GH_TOKEN: ${{ github.token }}
+          LIVE_CHECKS: ${{ inputs.live-checks }}
+          SOURCE_SHA: ${{ inputs.sha }}
+          SUITE: ${{ inputs.suite }}
           BUILD_ID: ${{ inputs.build-id }}
           CURSOR: ${{ inputs.cursor }}
         run: |

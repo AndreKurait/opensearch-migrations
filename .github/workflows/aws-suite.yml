@@ -14,6 +14,7 @@ on:
     secrets:
       AWS_CI_CONFIG: {required: true}
     inputs:
+      live-checks: {type: string, default: '{}'}
       sha: {type: string, required: true}
       ref: {type: string, required: true}
       suite: {type: string, required: true}
@@ -32,7 +33,7 @@ jobs:
       queue: max
     if: >-
       github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
+      (github.event_name == 'push' || github.event_name == 'issue_comment' || github.event_name == 'workflow_run' ||
       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     environment: aws-ci
     runs-on: ubuntu-24.04
@@ -40,6 +41,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      checks: write
     outputs:
       build-id: ${{ steps.start.outputs.build_id }}
     steps:
@@ -82,6 +84,9 @@ jobs:
         id: start
         env:
           AWS_CI_CONFIG: ${{ secrets.AWS_CI_CONFIG }}
+          GH_TOKEN: ${{ github.token }}
+          LIVE_CHECKS: ${{ inputs.live-checks }}
+          SOURCE_SHA: ${{ inputs.sha }}
           SHA: ${{ inputs.sha }}
           REF: ${{ inputs.ref }}
           SUITE: ${{ inputs.suite }}
@@ -93,8 +98,10 @@ jobs:
     uses: ./.github/workflows/aws-watch.yml
     secrets: &sandbox-secret
       AWS_CI_CONFIG: ${{ secrets.AWS_CI_CONFIG }}
-    permissions: {contents: read, id-token: write}
+    permissions: {contents: read, id-token: write, checks: write}
     with:
+      sha: ${{ inputs.sha }}
+      live-checks: ${{ inputs.live-checks }}
       build-id: ${{ needs.start.outputs.build-id }}
       suite: ${{ inputs.suite }}
   watch-2:
@@ -102,8 +109,10 @@ jobs:
     if: ${{ !cancelled() && needs.watch.result == 'success' && needs.watch.outputs.state == 'IN_PROGRESS' }}
     uses: ./.github/workflows/aws-watch.yml
     secrets: *sandbox-secret
-    permissions: {contents: read, id-token: write}
+    permissions: {contents: read, id-token: write, checks: write}
     with:
+      sha: ${{ inputs.sha }}
+      live-checks: ${{ inputs.live-checks }}
       build-id: ${{ needs.start.outputs.build-id }}
       suite: ${{ inputs.suite }}
       cursor: ${{ needs.watch.outputs.cursor }}
@@ -112,8 +121,10 @@ jobs:
     if: ${{ !cancelled() && needs.watch-2.result == 'success' && needs.watch-2.outputs.state == 'IN_PROGRESS' }}
     uses: ./.github/workflows/aws-watch.yml
     secrets: *sandbox-secret
-    permissions: {contents: read, id-token: write}
+    permissions: {contents: read, id-token: write, checks: write}
     with:
+      sha: ${{ inputs.sha }}
+      live-checks: ${{ inputs.live-checks }}
       build-id: ${{ needs.start.outputs.build-id }}
       suite: ${{ inputs.suite }}
       cursor: ${{ needs.watch-2.outputs.cursor }}
@@ -122,8 +133,10 @@ jobs:
     if: ${{ !cancelled() && needs.watch-3.result == 'success' && needs.watch-3.outputs.state == 'IN_PROGRESS' }}
     uses: ./.github/workflows/aws-watch.yml
     secrets: *sandbox-secret
-    permissions: {contents: read, id-token: write}
+    permissions: {contents: read, id-token: write, checks: write}
     with:
+      sha: ${{ inputs.sha }}
+      live-checks: ${{ inputs.live-checks }}
       build-id: ${{ needs.start.outputs.build-id }}
       suite: ${{ inputs.suite }}
       cursor: ${{ needs.watch-3.outputs.cursor }}

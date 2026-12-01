@@ -1567,6 +1567,8 @@ spec:
         parameters:
           - name: cluster-name
           - name: namespace
+          - name: dependency-mirror
+            default: ""
       resource:
         action: apply
         manifest: |
@@ -1601,6 +1603,9 @@ spec:
                 initContainers:
                   - name: install-plugins
                     image: mirror.gcr.io/opensearchproject/opensearch:3.1.0
+                    env:
+                      - name: DEPENDENCY_MIRROR
+                        value: "{{inputs.parameters.dependency-mirror}}"
                     command:
                       - sh
                       - -c
@@ -1608,10 +1613,14 @@ spec:
                         set -euo pipefail
                         # Copy bundled plugins to shared volume, install repository-s3 and repository-gcs, then copy them over
                         cp -r /usr/share/opensearch/plugins/* /plugins/ 2>/dev/null || true
-                        bin/opensearch-plugin install --batch repository-s3
-                        cp -r /usr/share/opensearch/plugins/repository-s3 /plugins/
-                        bin/opensearch-plugin install --batch repository-gcs
-                        cp -r /usr/share/opensearch/plugins/repository-gcs /plugins/
+                        for plugin in repository-s3 repository-gcs; do
+                          artifact="$plugin"
+                          if [ -n "${DEPENDENCY_MIRROR:-}" ]; then
+                            artifact="$DEPENDENCY_MIRROR/raw/opensearch/releases/plugins/$plugin/3.1.0/$plugin-3.1.0.zip"
+                          fi
+                          bin/opensearch-plugin install --batch "$artifact"
+                          cp -r "/usr/share/opensearch/plugins/$plugin" /plugins/
+                        done
                     volumeMounts:
                       - name: plugins
                         mountPath: /plugins
