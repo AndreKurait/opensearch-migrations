@@ -65,7 +65,9 @@ spec:
                         .metadata.labels.version = $version |
                         .metadata.labels."managed-by" = $managedBy |
                         if .metadata.name == "cluster-templates" and $dependencyMirror != "" then
-                          (.spec.templates[] | select(.container) | .container.env) += [{"name":"DEPENDENCY_MIRROR", "value":$dependencyMirror}]
+                          (.spec.templates[] | select(.container) | .container.env) += [{"name":"DEPENDENCY_MIRROR", "value":$dependencyMirror}] |
+                          (.spec.templates[] | select(.name == "opensearch-3-1-create-statefulset") |
+                            .inputs.parameters[] | select(.name == "dependency-mirror") | .default) = $dependencyMirror
                         else . end' \
                         "$resource_json" > "$labelled_json"
                     kubectl apply -f "$labelled_json" -n "$NAMESPACE"
