@@ -130,9 +130,14 @@ def cache_text(row):
             f'{cache["originRequests"]} origin requests · {cache["misses"]} misses')
 
 
-def markdown(rows, run, attempt, sha, controller):
+def source_text(sha, release=''):
+    return f'release `{release}` (requested revision `{sha}`)' if release else f'`{sha}`'
+
+
+def markdown(rows, run, attempt, sha, controller, release=''):
     lines = ['## AWS test overview', '',
-             f'Run **{run}**, attempt **{attempt}** · tested `{sha}` · controller `{controller}`', '',
+             f'Run **{run}**, attempt **{attempt}** · tested {source_text(sha, release)}'
+             f' · controller `{controller}`', '',
              '| Suite | Result | Tests | Cleanup | Dependency cache | Evidence |',
              '| --- | --- | --- | --- | --- | --- |']
     for row in rows:

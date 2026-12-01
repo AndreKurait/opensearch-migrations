@@ -139,6 +139,7 @@ jobs:
           SHA: ${{ steps.plan.outputs.sha }}
           MATRIX: ${{ steps.plan.outputs.matrix }}
           PARALLEL: ${{ steps.plan.outputs.live_parallel }}
+          RELEASE: ${{ steps.plan.outputs.release }}
         run: python3 .github/ci/controller/live.py
   test:
     needs: select
@@ -188,6 +189,7 @@ jobs:
           SHA: ${{ needs.select.outputs.sha }}
           CONTROLLER_SHA: ${{ github.workflow_sha }}
           LIVE_CHECKS: ${{ needs.select.outputs.live-checks }}
+          RELEASE: ${{ needs.select.outputs.release }}
         run: python3 .github/ci/controller/overview.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

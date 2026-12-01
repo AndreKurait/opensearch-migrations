@@ -8,9 +8,9 @@ import subprocess
 import time
 
 from capacity import REPO
-from report import LABELS, cache_counts, cache_text, counts, markdown, test_text
+from report import LABELS, cache_counts, cache_text, counts, markdown, source_text, test_text
 from parameters import SUITES
-from plan import SHA
+from plan import RELEASE, SHA
 
 MARKER = '\n<!--aws-live:'
 PHASES = {'integration suite', 'cluster configuration', 'NextGen collection deployment',
@@ -67,17 +67,21 @@ def initial(suite, attempt=1):
                 updated=datetime.now(timezone.utc).isoformat(timespec='seconds'), lastLog=0)
 
 
-def initialize(suites, sha, run, attempt, request=api, created=None, parallel=2):
+def initialize(suites, sha, run, attempt, request=api, created=None, parallel=2, release=''):
     if (type(parallel) is not int or not 1 <= parallel <= 128 or
             not re.fullmatch(SHA, sha) or type(run) is not int or run < 1 or
             type(attempt) is not int or attempt < 1 or not suites or
             len(suites) != len(set(suites)) or any(suite not in SUITES for suite in suites)):
         raise ValueError('Invalid live check plan')
+    if release and not re.fullmatch(RELEASE, release):
+        raise ValueError('Invalid release version')
     base = dict(head_sha=sha, details_url=f'https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}')
     checks = dict.fromkeys(['overview', *suites])
     checks.update(_nodes={}, _parallel=parallel)
+    if release:
+        checks['_release'] = release
     approved = dict(title='AWS tests approved', summary='\n'.join([
-        f'**Live AWS execution** · tested `{sha}` · attempt {attempt}', '',
+        f'**Live AWS execution** · tested {source_text(sha, release)} · attempt {attempt}', '',
         '| Suite | Result | Current phase |', '| --- | --- | --- |',
         *(f'| {name} | ⏳ Queued | Approved; waiting for capacity |' for name in suites),
         '', 'This view updates while AWS runs. The workflow graph links to streamed logs.',
@@ -101,11 +105,14 @@ def initialize(suites, sha, run, attempt, request=api, created=None, parallel=2)
 
 class Reporter:
     def __init__(self, checks, sha, run, attempt, suite, request=api, clock=time.monotonic):
+        self.release = checks.get('_release', '')
+        if not isinstance(self.release, str) or (self.release and not re.fullmatch(RELEASE, self.release)):
+            raise ValueError('Invalid release version')
         self.nodes = dict(checks.get('_nodes', {}))
         self.parallel = checks.get('_parallel', 2)
         if type(self.parallel) is not int or not 1 <= self.parallel <= 128:
             raise ValueError('Invalid live reporter capacity')
-        checks = {key: value for key, value in checks.items() if key not in {'_nodes', '_parallel'}}
+        checks = {key: value for key, value in checks.items() if key not in {'_nodes', '_parallel', '_release'}}
         if checks and (set(checks) - {'overview'} - set(SUITES) or
                        type(checks.get('overview')) is not int or checks['overview'] < 1 or
                        any(value is not None and (type(value) is not int or value < 1)
@@ -200,7 +207,8 @@ class Reporter:
                 raise ValueError('Invalid live suite state')
             records[suite] = record
         records[self.suite] = self.record
-        lines = [f'**Live AWS execution** · tested `{self.sha}` · updates about once a minute', '',
+        lines = [f'**Live AWS execution** · tested {source_text(self.sha, self.release)}'
+                 ' · updates about once a minute', '',
                  '| Suite | Attempt | Result | Current phase | Tests | Cleanup |',
                  '| --- | --- | --- | --- | --- | --- |']
         base = f'https://github.com/{REPO}/actions/runs/{self.run}/attempts/{self.attempt}'
@@ -233,6 +241,7 @@ def finalize(checks, rows, run, attempt, sha, controller, request=api):
     if not checks:
         return
     Reporter(checks, sha, run, attempt, '', request)
+    release = checks.get('_release', '')
     for row in rows:
         identifier = checks.get(row['suite'])
         if identifier:
@@ -245,13 +254,13 @@ def finalize(checks, rows, run, attempt, sha, controller, request=api):
             request('PATCH', f'check-runs/{identifier}', dict(
                 status='completed', conclusion=conclusion,
                 output=dict(title=f'{row["suite"]}: {LABELS[row["state"]]}',
-                            summary=markdown([row], run, attempt, sha, controller) + marker),
+                            summary=markdown([row], run, attempt, sha, controller, release) + marker),
             ))
     conclusion = 'success' if all(row['state'] == 'success' for row in rows) else 'failure'
     request('PATCH', f'check-runs/{checks["overview"]}', dict(
         status='completed', conclusion=conclusion,
         output=dict(title='AWS tests: verified final results',
-                    summary=markdown(rows, run, attempt, sha, controller)),
+                    summary=markdown(rows, run, attempt, sha, controller, release)),
     ))
 
 
@@ -346,7 +355,7 @@ def main():
 
     initialize(suites, os.environ['SHA'], int(os.environ['GITHUB_RUN_ID']),
                int(os.environ['GITHUB_RUN_ATTEMPT']), created=created,
-               parallel=int(os.environ.get('PARALLEL', '2')))
+               parallel=int(os.environ.get('PARALLEL', '2')), release=os.environ.get('RELEASE', ''))
 
 
 if __name__ == '__main__':

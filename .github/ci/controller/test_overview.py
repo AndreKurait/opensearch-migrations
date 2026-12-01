@@ -1,5 +1,7 @@
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 import warnings
@@ -16,6 +18,26 @@ def artifact(attempt=1):
 
 
 class OverviewTests(unittest.TestCase):
+    def test_release_identity_does_not_depend_on_live_check_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / 'summary.md'
+            env = dict(GITHUB_REPOSITORY=overview.REPO, GITHUB_REF='refs/heads/main',
+                       GITHUB_RUN_ID='12', GITHUB_RUN_ATTEMPT='1', SHA=SHA, CONTROLLER_SHA=SHA,
+                       LIVE_CHECKS='', RELEASE='3.4.2', MATRIX='[{"suite":"eks"}]', RUNNER_TEMP=directory,
+                       GITHUB_STEP_SUMMARY=str(summary))
+            with patch.dict('os.environ', env), patch.object(overview, 'pages', return_value=[]):
+                overview.main()
+            self.assertIn('release `3.4.2`', summary.read_text())
+            report = json.loads((Path(directory) / 'aws-overview/overview.json').read_text())
+            self.assertEqual('3.4.2', report['release'])
+
+    def test_release_report_distinguishes_version_from_requested_revision(self):
+        text = overview.markdown([], 12, 1, SHA, SHA, release='3.4.2')
+        self.assertIn(f'release `3.4.2` (requested revision `{SHA}`)', text)
+        html = overview.html([], 12, 1, SHA, SHA, release='3.4.2')
+        self.assertIn('3.4.2', html)
+        self.assertIn('Requested revision', html)
+
     def rows(self, files, *, jobs=None, artifacts=None, attempt=1):
         jobs = jobs if jobs is not None else [
             dict(name='eks / worker / watch / watch', status='completed', conclusion='success')]

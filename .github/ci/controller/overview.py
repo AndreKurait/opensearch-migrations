@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 from capacity import REPO
 from parameters import SUITES
-from plan import SHA
+from plan import RELEASE, SHA
 from report import LABELS, cache_counts, counts, markdown, test_text, cache_text
 from live import finalize
 
@@ -119,7 +119,7 @@ def model(suites, jobs, artifacts, run, attempt, read=report_files):
     return result
 
 
-def html(rows, run, attempt, sha, controller):
+def html(rows, run, attempt, sha, controller, release=''):
     content = []
     for row in rows:
         cells = [f'<a href="{escape(row["logs"], quote=True)}">{escape(row["suite"])}</a>',
@@ -130,7 +130,8 @@ def html(rows, run, attempt, sha, controller):
         content.append(f'<tr data-state="{row["state"]}">' + ''.join(f'<td>{cell}</td>' for cell in cells) + '</tr>')
     template = Path(__file__).with_name('overview.html').read_text()
     values = dict(ROWS=''.join(content), RUN=str(run), ATTEMPT=str(attempt), SHA=escape(sha),
-                  CONTROLLER=escape(controller), TIME=datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                  RELEASE=escape(release or 'source build'), CONTROLLER=escape(controller),
+                  TIME=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                   PASSED=str(sum(row['state'] == 'success' for row in rows)),
                   FAILED=str(sum(row['state'] == 'failure' for row in rows)), TOTAL=str(len(rows)))
     for key, value in values.items():
@@ -145,17 +146,21 @@ def main():
     sha, controller = os.environ['SHA'], os.environ['CONTROLLER_SHA']
     if not re.fullmatch(SHA, sha) or not re.fullmatch(SHA, controller):
         raise ValueError('Expected immutable source and controller revisions')
+    checks = json.loads(os.environ.get('LIVE_CHECKS') or '{}')
+    release = os.environ.get('RELEASE', '')
+    if (release and not re.fullmatch(RELEASE, release)) or checks.get('_release', release) != release:
+        raise ValueError('Invalid or inconsistent release version')
     suites = [entry['suite'] for entry in json.loads(os.environ['MATRIX'])]
     rows = model(suites, list(pages(f'actions/runs/{run}/attempts/{attempt}/jobs', 'jobs')),
                  list(pages(f'actions/runs/{run}/artifacts', 'artifacts')), run, attempt)
     directory = Path(os.environ['RUNNER_TEMP']) / 'aws-overview'
     directory.mkdir(exist_ok=True)
-    data = dict(run=run, attempt=attempt, source=sha, controller=controller, suites=rows)
+    data = dict(run=run, attempt=attempt, source=sha, release=release or None, controller=controller, suites=rows)
     (directory / 'overview.json').write_text(json.dumps(data, indent=2) + '\n')
-    (directory / 'overview.html').write_text(html(rows, run, attempt, sha, controller))
+    (directory / 'overview.html').write_text(html(rows, run, attempt, sha, controller, release))
     with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
-        summary.write(markdown(rows, run, attempt, sha, controller))
-    finalize(json.loads(os.environ.get('LIVE_CHECKS') or '{}'), rows, run, attempt, sha, controller)
+        summary.write(markdown(rows, run, attempt, sha, controller, release))
+    finalize(checks, rows, run, attempt, sha, controller)
 
 
 if __name__ == '__main__':

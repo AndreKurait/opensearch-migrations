@@ -17,6 +17,22 @@ def graph(check):
 
 
 class LiveTests(unittest.TestCase):
+    def test_release_identity_survives_initialization_and_reporting(self):
+        calls = []
+
+        def request(method, endpoint, body=None):
+            calls.append(body)
+            return {'id': len(calls)}
+
+        ids = live.initialize(['eks'], SHA, 12, 2, request, release='3.4.2')
+        self.assertEqual('3.4.2', ids['_release'])
+        self.assertIn(f'release `3.4.2` (requested revision `{SHA}`)', calls[0]['output']['summary'])
+        reporter = live.Reporter(ids, SHA, 12, 2, 'eks')
+        self.assertEqual('3.4.2', reporter.release)
+        self.assertNotIn('_release', reporter.checks)
+        with self.assertRaisesRegex(ValueError, 'release'):
+            live.initialize(['eks'], SHA, 12, 2, request, release='<script>')
+
     def test_initial_checks_bind_the_exact_run_attempt_and_reviewed_revision(self):
         calls = []
 
