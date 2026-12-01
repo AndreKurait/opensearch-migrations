@@ -4,6 +4,7 @@ on:
     secrets:
       AWS_CI_CONFIG: {required: true}
     inputs:
+      live-checks: {type: string, default: '{}'}
       sha: {type: string, required: true}
       ref: {type: string, required: true}
       suite: {type: string, required: true}
@@ -15,10 +16,11 @@ permissions: {}
 jobs:
   worker:
     uses: ./.github/workflows/aws-suite.yml
-    permissions: {contents: read, id-token: write, statuses: write}
+    permissions: {contents: read, id-token: write, statuses: write, checks: write}
     secrets:
       AWS_CI_CONFIG: ${{ secrets.AWS_CI_CONFIG }}
     with:
+      live-checks: ${{ inputs.live-checks }}
       sha: ${{ inputs.sha }}
       ref: ${{ inputs.ref }}
       suite: ${{ inputs.suite }}

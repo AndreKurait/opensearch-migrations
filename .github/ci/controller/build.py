@@ -17,6 +17,7 @@ from parameters import ALIASES, parameters
 from suites import worker_timeout_minutes
 from plan import RELEASE, SHA, select
 from report import public_text, render
+from live import Reporter
 
 LOG_GROUP = f'/aws/codebuild/{PROJECT}'
 UUID = r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
@@ -87,7 +88,7 @@ def start(suite, sha, ref, release, options):
     print(f"Started {build['id']} for {sha} ({stage})", flush=True)
 
 
-def stream(logs, cursor, max_pages=50):
+def stream(logs, cursor, max_pages=50, live=None):
     if not logs.get('streamName'):
         return cursor
     if logs['groupName'] != LOG_GROUP:
@@ -103,6 +104,8 @@ def stream(logs, cursor, max_pages=50):
             if 'ResourceNotFoundException' in str(error):
                 return cursor  # The build can register the stream before CloudWatch creates it.
             raise
+        if live is not None:
+            live.consume(page['events'])
         # Remote output is data. Disable runner commands even for multiline messages with command-like text.
         marker = secrets.token_hex(32)
         if page['events']:
@@ -156,7 +159,7 @@ def collect(build, *, cleanup=False):
     return True
 
 
-def wait_for_cleanup(build_id, deadline):
+def wait_for_cleanup(build_id, deadline, live=None):
     # Recovery invokes the operator-owned cleanup archive even if the test worker
     # timed out, never started its first command, or ran a historical candidate.
     cursors = {}
@@ -177,12 +180,14 @@ def wait_for_cleanup(build_id, deadline):
             token = ['--next-token', page['nextToken']]
         for attempt in reversed(attempts):
             key = attempt['id']
-            cursors[key] = stream(attempt.get('logs', {}), cursors.get(key, ''))
+            cursors[key] = stream(attempt.get('logs', {}), cursors.get(key, ''), live=live)
             if attempt['buildStatus'] == 'SUCCEEDED':
                 summary(f'Cleanup `{key}` succeeded.')
                 if not collect(attempt, cleanup=True):
                     raise RuntimeError(f'Successful cleanup {key} has no report archive')
                 return 'SUCCEEDED'
+        if live is not None:
+            live.update('Independent cleanup')
         if len(attempts) >= 3 and all(a['buildStatus'] in TERMINAL for a in attempts):
             return 'FAILED'
         if time.monotonic() >= deadline:
@@ -193,6 +198,7 @@ def wait_for_cleanup(build_id, deadline):
 def watch(build_id, cursor, minutes):
     if not re.fullmatch(BUILD_ID, build_id):
         raise ValueError('Unexpected build ID')
+    live = Reporter.from_env()
     stop_at = time.monotonic() + minutes * 60
     previous = ''
     while True:
@@ -201,16 +207,26 @@ def watch(build_id, cursor, minutes):
             raise ValueError('Could not locate the requested build')
         build = rows[0]
         phase = build['currentPhase']
-        if phase != previous:
+        changed_phase = phase != previous
+        if changed_phase:
             print(f'CodeBuild phase: {phase}', flush=True)
             previous = phase
         state = build['buildStatus']
-        cursor = stream(build.get('logs', {}), cursor, max_pages=10000 if state in TERMINAL else 50)
+        cursor = stream(build.get('logs', {}), cursor, max_pages=10000 if state in TERMINAL else 50, live=live)
+        live.update(f'CodeBuild {phase}' if changed_phase else None)
         if state in TERMINAL:
             env = {v['name']: v['value'] for v in build.get('environment', {}).get('environmentVariables', [])}
+            artifact_error = None
+            try:
+                artifact = collect(build)
+            except Exception as error:
+                artifact, artifact_error = False, error
             cleanup_state = None
             if env.get('CI_SEPARATE_CLEANUP') == 'true':
-                cleanup_state = wait_for_cleanup(build_id, stop_at)
+                live.update('Independent cleanup', force=True)
+                cleanup_state = wait_for_cleanup(build_id, stop_at, live)
+                live.record['cleanup'] = ('success' if cleanup_state == 'SUCCEEDED' else
+                                          'unknown' if cleanup_state == 'IN_PROGRESS' else 'failure')
                 if cleanup_state == 'IN_PROGRESS':
                     output(state='IN_PROGRESS', cursor=cursor or '', artifact='false')
                     return
@@ -229,15 +245,10 @@ def watch(build_id, cursor, minutes):
                         formatted = ", ".join(f"`{code}`" for code in codes)
                         summary(f"CodeBuild `{phase['phaseType']}` reported {formatted}.")
                     phases.append(phase)
-            # In a provisioning failure CodeBuild can advertise an S3 destination without creating an object.
-            # A successful suite must have produced its evidence. A failed suite remains failed either way.
-            try:
-                artifact = collect(build)
-            except Exception as error:
-                if state == 'SUCCEEDED':
-                    raise
-                print(f'Failed build report unavailable: {error}', file=sys.stderr)
-                artifact = False
+            if artifact_error is not None:
+                if worker_state == 'SUCCEEDED':
+                    raise artifact_error
+                print(f'Failed build report unavailable: {artifact_error}', file=sys.stderr)
             if state != 'SUCCEEDED' and not artifact:
                 # CodeBuild omits the worker archive on a hard timeout or provisioning failure.
                 directory = Path(os.environ['RUNNER_TEMP']) / 'aws-test-results'
@@ -246,6 +257,7 @@ def watch(build_id, cursor, minutes):
                 status_file = directory / 'codebuild-status.json'
                 status_file.write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
                 artifact = True
+            live.update('Finished', state='success' if state == 'SUCCEEDED' else 'failure', force=True)
             output(state=state, cursor=cursor, artifact=str(artifact).lower())
             if state != 'SUCCEEDED':
                 details = [f"test worker {build_id}: {worker_state}"]
@@ -282,7 +294,11 @@ if __name__ == '__main__':
     opts = parser.parse_args()
     if opts.operation == 'start':
         cfg = config()
-        admit(opts.suite, client(region=cfg['region']), cfg)
+        live = Reporter.from_env()
+        live.update('Waiting for sandbox capacity', force=True)
+        admit(opts.suite, client(region=cfg['region']), cfg,
+              on_wait=lambda: live.update('Waiting for sandbox capacity'))
+        live.update('Launching worker', force=True)
         start(opts.suite, opts.sha, opts.ref, opts.release, opts.options)
     else:
         def cancel(signum, _frame):

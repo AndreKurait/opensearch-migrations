@@ -90,3 +90,57 @@ def render(path, output_dir=None, *, require_cache_replay=False):
                    f"{stats['originRequests']} upstream artifact resolutions; "
                    f"{stats['misses']} cache keys were missing.")
     return '\n'.join([counts, '', '| Test case | Result |', '| --- | --- |', *lines]), outcomes
+
+
+LABELS = {'success': '✅ Passed', 'failure': '❌ Failed', 'cancelled': '⏹ Cancelled',
+          'running': '⏳ Running', 'unknown': '⚠ Missing evidence', 'skipped': '➖ Skipped'}
+
+
+def counts(report):
+    if (not isinstance(report, dict) or
+            any(type(report.get(key)) is not int or not 0 <= report[key] < 2**53
+                for key in ('tests', 'failures', 'errors', 'skipped')) or
+            report['failures'] + report['errors'] + report['skipped'] > report['tests']):
+        raise ValueError('Invalid test counts')
+    result = {key: report[key] for key in ('tests', 'failures', 'errors', 'skipped')}
+    return dict(result, passed=report['tests'] - report['failures'] - report['errors'] - report['skipped'])
+
+
+def cache_counts(report):
+    if report is not None and (
+        not isinstance(report, dict) or set(report) != {'restored', 'bytes', 'originRequests', 'misses'} or
+        any(type(value) is not int or not 0 <= value < 2**53 for value in report.values())
+    ):
+        raise ValueError('Invalid dependency cache counters')
+    return report
+
+
+def test_text(row):
+    tests = row['tests']
+    if not tests:
+        return 'Not reported'
+    return f'{tests["passed"]} passed · {tests["failures"] + tests["errors"]} failed · {tests["skipped"]} skipped'
+
+
+def cache_text(row):
+    cache = row['cache']
+    if cache is None:
+        return 'Not reported'
+    return (f'{cache["restored"]} objects / {cache["bytes"] / 1024**2:.1f} MiB restored · '
+            f'{cache["originRequests"]} origin requests · {cache["misses"]} misses')
+
+
+def markdown(rows, run, attempt, sha, controller):
+    lines = ['## AWS test overview', '',
+             f'Run **{run}**, attempt **{attempt}** · tested `{sha}` · controller `{controller}`', '',
+             '| Suite | Result | Tests | Cleanup | Dependency cache | Evidence |',
+             '| --- | --- | --- | --- | --- | --- |']
+    for row in rows:
+        evidence = f'[Reports]({row["artifact"]})' if row['artifact'] else 'Not reported'
+        if row['evidenceAttempt'] and row['evidenceAttempt'] != attempt:
+            evidence += f' (attempt {row["evidenceAttempt"]})'
+        lines.append(f'| [{row["suite"]}]({row["logs"]}) | {LABELS[row["state"]]} | {test_text(row)} | '
+                     f'{LABELS[row["cleanup"]]} | {cache_text(row)} | {evidence} |')
+    lines.extend(['', 'Missing evidence is not a pass. Cleanup is reported separately from test success.',
+                  'The `aws-overview` artifact contains an offline HTML report with filters and the same JSON data.'])
+    return '\n'.join(lines) + '\n'

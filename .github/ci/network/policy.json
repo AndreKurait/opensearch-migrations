@@ -407,6 +407,10 @@
       ],
       "nativePrivileges": false
     },
+    "aws-cancelled-status.yml/close-live": {
+      "purposes": ["github"],
+      "nativePrivileges": false
+    },
     "aws-pr-label.yml/signal": {
       "delegates": "./.github/workflows/aws-pr-label-signal.yml"
     },
@@ -418,6 +422,10 @@
       "purposes": [
         "github"
       ],
+      "nativePrivileges": false
+    },
+    "aws-integration.yml/overview": {
+      "purposes": ["github"],
       "nativePrivileges": false
     },
     "aws-integration.yml/test": {
