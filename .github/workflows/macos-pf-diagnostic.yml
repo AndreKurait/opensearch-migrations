@@ -20,6 +20,7 @@ jobs:
           from pathlib import Path
 
           hosts = set()
+          service_hosts = set()
           def add_url(value):
               try:
                   host = urllib.parse.urlsplit(value).hostname
@@ -27,6 +28,7 @@ jobs:
                   return
               if host:
                   hosts.add(host)
+              return host
 
           for name in (
               'ACTIONS_CACHE_URL',
@@ -34,7 +36,9 @@ jobs:
               'ACTIONS_RUNTIME_URL',
               'ACTIONS_ID_TOKEN_REQUEST_URL',
           ):
-              add_url(os.environ.get(name, ''))
+              host = add_url(os.environ.get(name, ''))
+              if host:
+                  service_hosts.add(host)
 
           runner_root = Path(os.environ['RUNNER_WORKSPACE']).parents[2] / 'actions-runner'
           settings = {}
@@ -43,11 +47,14 @@ jobs:
                   data = json.loads(file.read_text())
               except (OSError, ValueError):
                   continue
-              for key in ('ServerUrl', 'ServerUrlV2', 'UseV2Flow'):
-                  if key in data:
+              for key, value in data.items():
+                  if key.lower() in ('serverurl', 'serverurlv2'):
                       settings[key] = data[key]
-              add_url(data.get('ServerUrl', ''))
-              add_url(data.get('ServerUrlV2', ''))
+                      host = add_url(value)
+                      if host:
+                          service_hosts.add(host)
+                  elif key.lower() == 'usev2flow':
+                      settings[key] = value
 
           for file in (runner_root / '_diag').glob('Runner_*.log'):
               try:
@@ -67,15 +74,16 @@ jobs:
 
           result = {
               'settings': {
-                  key: (urllib.parse.urlsplit(str(value)).hostname if key.startswith('ServerUrl') else value)
+                  key: (urllib.parse.urlsplit(str(value)).hostname if key.lower().startswith('serverurl') else value)
                   for key, value in settings.items()
               },
+              'runner_service_hosts': sorted(service_hosts),
               'hosts': sorted(hosts),
           }
           Path(os.environ['RUNNER_TEMP'], 'pf-endpoints.json').write_text(json.dumps(result, indent=2))
           print(json.dumps(result, indent=2))
           PY
-      - name: Install the current PF policy
+      - name: Compare the old allowlist and install the fixed PF policy
         shell: bash
         working-directory: ${{ runner.temp }}
         env:
@@ -83,14 +91,32 @@ jobs:
           PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443
         run: |
           set -euo pipefail
-          guard="$RUNNER_TEMP/darwin_guard.py"
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/4590d39ac206f3cdfcc87ac0d76c9d709ae24296/.github/ci/network/darwin_guard.py" -o "$guard"
-          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = 581fa7da5f9265e38b8211c4e3a20641b1401a8c934578ca6a3098435f7fcb8c
-          /usr/bin/python3 "$guard" install
+          old="$RUNNER_TEMP/darwin_guard_old.py"
+          fixed="$RUNNER_TEMP/darwin_guard_fixed.py"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/4590d39ac206f3cdfcc87ac0d76c9d709ae24296/.github/ci/network/darwin_guard.py" -o "$old"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/8d4fd21147a93bc7bc3b77ac546120f899583386/.github/ci/network/darwin_guard.py" -o "$fixed"
+          test "$(shasum -a 256 "$old" | cut -d' ' -f1)" = 581fa7da5f9265e38b8211c4e3a20641b1401a8c934578ca6a3098435f7fcb8c
+          test "$(shasum -a 256 "$fixed" | cut -d' ' -f1)" = 671fcbecb46b34422baec3718d985d387cd126b35b0328ad22e1d68de41b964e
+          /usr/bin/python3 - <<'PY'
+          import importlib.util
+          import json
+          import os
+          from pathlib import Path
+
+          spec = importlib.util.spec_from_file_location('old_guard', os.environ['RUNNER_TEMP'] + '/darwin_guard_old.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          endpoints, _ = module.configured_hosts()
+          result = json.loads(Path(os.environ['RUNNER_TEMP'], 'pf-endpoints.json').read_text())
+          for host in result['runner_service_hosts']:
+              print(f'{host}: old_guard_allowed={host + ":443" in endpoints}')
+          PY
+          /usr/bin/python3 "$fixed" install
       - name: Test service connectivity through PF
         run: |
           python3 - <<'PY'
           import json
+          import ipaddress
           import os
           import socket
           import subprocess
@@ -108,12 +134,14 @@ jobs:
           print(f'PF migrations443 entries: {len(allowed)}')
           opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-          for round_number in range(3):
+          missing = set()
+          for round_number in range(2):
               print(f'--- connectivity round {round_number + 1} ---', flush=True)
-              for host in result['hosts']:
+              for host in result['runner_service_hosts']:
                   try:
                       addresses = sorted({
                           row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                          if ipaddress.ip_address(row[4][0]).is_global
                       })
                   except socket.gaierror as error:
                       print(f'{host}: DNS ERROR {error}', flush=True)
@@ -125,6 +153,8 @@ jobs:
                       except OSError as error:
                           tcp = f'{type(error).__name__}: {error}'
                       print(f'{host}: {address}: pf_table={address in allowed} tcp={tcp}', flush=True)
+                      if address not in allowed:
+                          missing.add((host, address))
                   try:
                       with opener.open(f'https://{host}/', timeout=8) as response:
                           print(f'{host}: HTTPS status={response.status}', flush=True)
@@ -132,8 +162,10 @@ jobs:
                       print(f'{host}: HTTPS status={error.code}', flush=True)
                   except Exception as error:
                       print(f'{host}: HTTPS ERROR {type(error).__name__}: {error}', flush=True)
-              if round_number < 2:
-                  time.sleep(30)
+              if round_number == 0:
+                  time.sleep(10)
+          if missing:
+              raise SystemExit(f'Runner service addresses missing from PF table: {sorted(missing)}')
           PY
       - name: Show runner listener sockets
         if: always()
