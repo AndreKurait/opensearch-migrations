@@ -14,6 +14,7 @@ ALL = tuple(SUITES)
 DEFAULT_PR_SUITE = 'cfn-create'
 GROUPS = {
     'all': ALL,
+    'run-all-aws-tests': ALL,
     'run-eks-tests': ('eks', 'aoss', 'cdc', 'cdc-aoss', 'cdc-k6'),
     'run-eks-byos-tests': ('byos',), 'run-cfn-tests': ('cfn-create', 'cfn-import'),
     'run-eks-isolated-tests': ('isolated',), 'cdc-tests': ('cdc', 'cdc-aoss', 'cdc-k6'),
