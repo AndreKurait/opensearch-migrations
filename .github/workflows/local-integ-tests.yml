@@ -1,77 +1,23 @@
-name: Local Integ Tests
-
-# Integration tests that run entirely on the runner (kind or docker compose) and need no AWS access.
-# pull_request runs the candidate on a fresh hosted runner with read-only repository access.
+name: Azurite guarded kind network probe
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-  merge_group:
-  schedule:
-    - cron: '17 * * * *'     # Elasticsearch and OpenSearch source jobs
-    - cron: '31 */6 * * *'   # Solr source jobs
-    - cron: '47 */6 * * *'   # Release candidate canaries
   workflow_dispatch:
     inputs:
-      cache-only:
-        type: boolean
-        default: true
-        description: Require dependency broker reads from the published cache
-      suite:
-        type: choice
-        options: [standard, matrix]
-        default: standard
-        description: Normal PR suite or source/target compatibility matrix
-      source:
-        type: string
-        default: all
-        description: Matrix source (for example ES_6.8), or all
-      target:
-        type: string
-        default: all
-        description: Matrix target (OS_1.3, OS_2.19, OS_3.1), or all
-      test-ids:
-        type: string
-        description: Optional matrix override (for example 0001,0002)
-
-permissions:
-  contents: read
-  actions: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.schedule || github.event_name }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# The caller grants cache writes only to a main job on a recording trigger.
-cache-mode: read
-
+      cache-only: {type: boolean, default: false}
+permissions: {contents: read, actions: read}
+env:
+  KIND_VERSION: v0.31.0
+  KIND_NODE_IMAGE: kindest/node:v1.35.1@sha256:05d7bcdefbda08b4e038f644c4df690cdac3fba8b06f8289f30e10026720a1ab
+  KIND_CLUSTER_NAME: ma
 jobs:
-  checks:
-    if: (github.event_name == 'workflow_dispatch' && inputs.cache-only) || github.ref != 'refs/heads/main' || !contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
-    cache-mode: read
-    uses: ./.github/workflows/local-integ-jobs.yml
-    with:
-      cache-only: ${{ github.event_name == 'workflow_dispatch' && inputs.cache-only }}
-      suite: ${{ inputs.suite || 'standard' }}
-      source: ${{ inputs.source || 'all' }}
-      target: ${{ inputs.target || 'all' }}
-      test-ids: ${{ inputs.test-ids || '' }}
-
-  main:
-    if: github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.cache-only) && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
-    cache-mode: write
-    uses: ./.github/workflows/local-integ-jobs.yml
-    with:
-      suite: ${{ inputs.suite || 'standard' }}
-      source: ${{ inputs.source || 'all' }}
-      target: ${{ inputs.target || 'all' }}
-      test-ids: ${{ inputs.test-ids || '' }}
-
-  all-local-integ-checks-pass:
-    needs: [checks, main]
-    if: always() && (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch')
+  azurite-probe:
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
+      SOURCE_VERSION: SOLR_9.8
+      TARGET_VERSION: OS_2.19
+      TEST_IDS: '0071,0070'
+      TEST_REPO_DIR: '.'
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
@@ -80,7 +26,16 @@ jobs:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
+            ${{ !inputs.cache-only && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443 download.elastic.co:443 artifacts.elastic.co:443' || '' }}
             api.github.com:443 github.com:443 raw.githubusercontent.com:443
+            ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+            ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+            ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-west2-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 us-east4-docker.pkg.dev:443 us-east5-docker.pkg.dev:443 us-south1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+            ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.opensearch.org:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+            ${{ !inputs.cache-only && 'mountpoint-s3-release.s3.amazonaws.com:443' || '' }}
+            ${{ !inputs.cache-only && 'maven.search-guard.com:443' || '' }}
+            ${{ !inputs.cache-only && 'artifacts.alfresco.com:443' || '' }}
+            ${{ !inputs.cache-only && 'gcr.io:443 codeload.github.com:443 proxy.golang.org:443 sum.golang.org:443' || '' }}
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -94,29 +49,96 @@ jobs:
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
           /usr/bin/python3 "$guard" probe
-          sudo /usr/bin/python3 "$guard" lock-down
-          if sudo -n true >/dev/null 2>&1 || docker info >/dev/null 2>&1; then exit 1; fi
+      - name: Require isolated execution for external fork code
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          echo "::error::This external fork test requires an isolated worker. A maintainer can review the exact commit and run it from a trusted repository ref."
+          exit 1
       # END generated network guard
-      - name: Download test reports
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          pattern: k8s-reports-*
-          path: reports
-          merge-multiple: false
-      - name: Summarize migration tests
+          persist-credentials: false
+      - name: Add the local integration test shell to PATH
+        run: echo "$GITHUB_WORKSPACE/.github/actions/local-build-cache" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-env
+        with:
+          gradle-cache-enabled: false
+          gradle-cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+          dependency-proxy-docker: 'true'
+
+      - name: Stage runner helpers
+        run: |
+          cp -R .github/scripts "$RUNNER_TEMP/local-integ-scripts"
+          cp buildImages/backends/dockerHostedBuildkit.sh "$RUNNER_TEMP/local-integ-scripts/"
+      - name: Configure on-demand BuildKit cache
+        if: inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true'
+        uses: ./.github/actions/local-build-cache
+        with:
+          cache-only: ${{ inputs.cache-only }}
+
+      - name: Configure kind host
+        shell: test-shell.sh {0}
+        # Kubernetes 1.35 requires cgroup v2; also raises inotify limits for Fluent Bit.
+        run: '"$RUNNER_TEMP/local-integ-scripts/configureKindHost.sh"'
+
+      - name: Install kind
+        shell: test-shell.sh {0}
+        run: |
+          KIND_INSTALL_DIR="${RUNNER_TEMP}/kind-bin" "$RUNNER_TEMP/local-integ-scripts/installKind.sh"
+          echo "${RUNNER_TEMP}/kind-bin" >> "$GITHUB_PATH"
+
+      - name: Create kind cluster
+        shell: test-shell.sh {0}
+        working-directory: ${{ env.TEST_REPO_DIR }}
+        # Recreate the ephemeral cluster once for transient startup failures.
+        run: |
+          for attempt in 1 2; do
+            kind delete cluster --name "$KIND_CLUSTER_NAME" || true
+            if kind create cluster --name "$KIND_CLUSTER_NAME" \
+                --config ./deployment/k8s/kindClusterConfigSingleNode.yaml \
+                --image "$KIND_NODE_IMAGE"; then
+              exit 0
+            fi
+            echo "::warning::kind create cluster failed (attempt ${attempt})"
+          done
+          exit 1
+
+      - name: Start registry cache
+        shell: test-shell.sh {0}
+        if: (!inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true') || env.CI_DEPENDENCY_REGISTRY_ENDPOINT != ''
+        # With an active dependency proxy the helper configures the existing kind nodes.
+        run: |
+          "$RUNNER_TEMP/local-integ-scripts/registry-cache.sh" start
+          "$RUNNER_TEMP/local-integ-scripts/registry-cache.sh" configure-kind "$KIND_CLUSTER_NAME"
+
+      - name: Exercise the chart hook and capture cluster DNS
+        shell: test-shell.sh {0}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/azurite-probe"
+          kubectl --context kind-ma create namespace ma
+          kubectl --context kind-ma -n ma apply -f .github/ci/azurite-network-probe.yaml
+          result=0
+          kubectl --context kind-ma -n ma wait --for=condition=complete job/create-azurite-container-ma --timeout=660s || result=$?
+          kubectl --context kind-ma -n ma get pods,services,endpointslices -o wide > "$RUNNER_TEMP/azurite-probe/resources.txt" 2>&1 || true
+          kubectl --context kind-ma -n ma logs job/create-azurite-container-ma > "$RUNNER_TEMP/azurite-probe/hook.log" 2>&1 || true
+          kubectl --context kind-ma -n ma logs deployment/azurite > "$RUNNER_TEMP/azurite-probe/azurite.log" 2>&1 || true
+          kubectl --context kind-ma -n kube-system logs -l k8s-app=kube-dns --prefix --tail=150 > "$RUNNER_TEMP/azurite-probe/coredns.log" 2>&1 || true
+          kubectl --context kind-ma -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' > "$RUNNER_TEMP/azurite-probe/corefile.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/azurite-probe/hook.log"
+          cat "$RUNNER_TEMP/azurite-probe/resources.txt"
+          exit "$result"
+      - name: Upload network probe evidence
         if: always()
-        run: |
-          {
-            echo '### Migration test results'
-            echo '| Source | Target | Passed | Failed |'
-            echo '| --- | --- | ---: | ---: |'
-            shopt -s nullglob
-            for report in reports/*/*.json; do
-              jq -r '.summary | "| \(.source_version) | \(.target_version) | \(.passed) | \(.failed) |"' "$report"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-      - if: ${{ !contains(needs.*.result, 'success') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'failure') }}
-        run: |
-          echo "One or more job cancelled or failed" && exit 1
-      - run: |
-          echo '## :heavy_check_mark: All local integ checks pass' >> "$GITHUB_STEP_SUMMARY"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: azurite-network-probe
+          path: ${{ runner.temp }}/azurite-probe/
+          retention-days: 30
+      - name: Stop registry cache
+        if: always() && (!inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true')
+        run: '"$RUNNER_TEMP/local-integ-scripts/registry-cache.sh" stop'

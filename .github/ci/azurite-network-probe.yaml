@@ -1,0 +1,123 @@
+# Generated from the chart Azurite templates at bdf96f1e63 for a disposable diagnostic branch.
+apiVersion: v1
+kind: Service
+metadata:
+  name: azurite
+  namespace: ma
+spec:
+  selector:
+    app: azurite
+  ports:
+  - name: blob
+    port: 10000
+    targetPort: 10000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azurite
+  namespace: ma
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: azurite
+  template:
+    metadata:
+      labels:
+        app: azurite
+    spec:
+      containers:
+      - name: azurite
+        image: mcr.microsoft.com/azure-storage/azurite:3.37.0
+        args:
+        - azurite-blob
+        - --blobHost
+        - 0.0.0.0
+        - --blobPort
+        - '10000'
+        - --location
+        - /data
+        - --disableProductStyleUrl
+        - --disableTelemetry
+        ports:
+        - containerPort: 10000
+        volumeMounts:
+        - name: azurite-data
+          mountPath: /data
+        readinessProbe:
+          tcpSocket:
+            port: 10000
+          initialDelaySeconds: 2
+          periodSeconds: 5
+      volumes:
+      - name: azurite-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: azurite-test-creds
+  namespace: ma
+type: Opaque
+stringData:
+  accountKey: Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: create-azurite-container-ma
+  labels:
+    app.kubernetes.io/instance: ma
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: '1'
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: azurite-container-create
+        app.kubernetes.io/instance: ma
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: azure-cli
+        image: mcr.microsoft.com/azure-cli:2.91.0
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: AZURE_CORE_COLLECT_TELEMETRY
+          value: 'false'
+        - name: ACCOUNT_NAME
+          value: devstoreaccount1
+        - name: CONTAINER_NAME
+          value: migration-test-bucket
+        - name: BLOB_ENDPOINT
+          value: http://azurite.ma.svc.cluster.local:10000/devstoreaccount1
+        - name: ACCOUNT_KEY
+          valueFrom:
+            secretKeyRef:
+              name: azurite-test-creds
+              key: accountKey
+        command:
+        - /bin/sh
+        - -c
+        - "set -e\nCONN=\"DefaultEndpointsProtocol=http;AccountName=${ACCOUNT_NAME};AccountKey=${ACCOUNT_KEY};BlobEndpoint=${BLOB_ENDPOINT};\"\
+          \n# Azurite has no seed directory like fake-gcs-server; repository-azure\
+          \ needs the container to exist.\n# Finish a failed attempt before the Job\
+          \ deadline kills its pod and loses the logs.\n# This hook only contacts\
+          \ the in-cluster emulator; CLI telemetry is unnecessary.\nfor attempt in\
+          \ 1 2 3 4 5 6 7 8 9 10; do\n  if timeout 30s az storage container create\
+          \ --name \"$CONTAINER_NAME\" --connection-string \"$CONN\" -o json; then\n\
+          \    exit 0\n  else\n    status=$?\n  fi\n  echo \"Azurite not ready (attempt\
+          \ $attempt/10, CLI exit $status); retrying in 5 seconds\"\n  # Distinguish\
+          \ CLI startup stalls from cluster DNS and service routing failures.\n  #\
+          \ Never print the connection string or account key in diagnostics.\n  timeout\
+          \ 10s python3 -u -c '\nimport os, socket\nfrom urllib.parse import urlsplit\n\
+          endpoint = urlsplit(os.environ[\"BLOB_ENDPOINT\"])\nprint(\"Azurite DNS\
+          \ probe:\", endpoint.hostname, flush=True)\nprint(socket.getaddrinfo(endpoint.hostname,\
+          \ endpoint.port, type=socket.SOCK_STREAM), flush=True)\nconnection = socket.create_connection((endpoint.hostname,\
+          \ endpoint.port), timeout=3)\nconnection.close()\nprint(\"Azurite TCP probe\
+          \ succeeded\", flush=True)\n' || true\n  sleep 5\ndone\nexit 1\n"
