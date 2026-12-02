@@ -66,6 +66,7 @@
       "dl.k8s.io:443",
       "get.helm.sh:443",
       "artifacts.elastic.co:443",
+      "artifacts.opensearch.org:443",
       "download.elastic.co:443",
       "charts.bitnami.com:443",
       "kubernetes-sigs.github.io:443",
