@@ -71,6 +71,8 @@ def plan(event_name, event, repository, sha, ref, authenticate=api):
     elif event_name == 'workflow_run':
         request = read_request(event, repository, GROUPS, authenticate)
         group, pull, sha, actor = (request[key] for key in ('label', 'pr', 'sha', 'actor'))
+        if request.get('automatic'):
+            group = DEFAULT_PR_SUITE
     elif event_name == 'schedule':
         suites = SCHEDULES[event['schedule']]
         if event['schedule'] == CANARY:

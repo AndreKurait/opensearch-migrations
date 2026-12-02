@@ -79,6 +79,42 @@ class LabelSignalTests(unittest.TestCase):
         self.assertEqual((result['sha'], result['ref'], result['pr']), (SHA, 'refs/pull/12/head', '12'))
         self.assertEqual(json.loads(result['matrix']), ['cfn-create', 'cfn-import'])
 
+    def automatic_request(self):
+        self.request['label'] = signal.AUTOMATIC
+        self.run['head_repository']['full_name'] = REPO
+        self.pr['head']['repo']['full_name'] = REPO
+        self.pr['draft'] = False
+        for path in (signal.SIGNAL, signal.JOB):
+            self.responses[f'repos/{REPO}/contents/{path}?ref={SHA}'] = deepcopy(
+                self.responses[f'repos/{FORK}/contents/{path}?ref={SHA}'])
+
+    def test_automatic_update_runs_only_smoke_even_with_existing_suite_labels(self):
+        self.automatic_request()
+        self.pr['labels'] = [{'name': 'run-cfn-tests'}, {'name': 'cdc-tests'}]
+        event = {**self.event, 'repository': {'full_name': REPO}}
+        body = archive({signal.REQUEST: json.dumps(self.request)})
+        with patch.object(signal, 'download', return_value=body):
+            result = plan.plan('workflow_run', event, REPO, 'c' * 40, 'refs/heads/main', self.api)
+        self.assertEqual(json.loads(result['matrix']), ['cfn-create'])
+        self.assertEqual(result['sha'], SHA)
+
+    def test_automatic_update_rejects_forks_drafts_and_stale_heads(self):
+        self.automatic_request()
+        for changes in [
+            {'draft': True},
+            {'head': {'sha': SHA, 'repo': {'full_name': FORK}}},
+            {'head': {'sha': 'd' * 40, 'repo': {'full_name': REPO}}},
+        ]:
+            with self.subTest(changes=changes), patch.dict(self.pr, changes), self.assertRaises(ValueError):
+                self.read()
+
+    def test_automatic_update_still_requires_current_write_permission(self):
+        self.automatic_request()
+        self.responses[f'repos/{REPO}/collaborators/reviewer/permission']['permission'] = 'read'
+        with self.assertRaises(PermissionError):
+            self.read()
+        self.assertFalse(any('/artifacts?' in call for call in self.calls))
+
     def test_forged_or_changed_run_cannot_supply_a_request(self):
         for changes in [
             {'event': 'workflow_dispatch'}, {'path': '.github/workflows/CI.yml'}, {'workflow_id': 99},

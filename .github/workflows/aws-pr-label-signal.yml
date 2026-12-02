@@ -32,7 +32,7 @@ jobs:
           sudo /usr/bin/python3 "$guard" lock-down
           if sudo -n true >/dev/null 2>&1 || docker info >/dev/null 2>&1; then exit 1; fi
       # END generated network guard
-      - name: Record only the GitHub label event
+      - name: Record only the GitHub PR event
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
@@ -41,10 +41,20 @@ jobs:
           import os
           from pathlib import Path
           event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-          if os.environ['GITHUB_EVENT_NAME'] != 'pull_request' or event['action'] != 'labeled':
-              raise ValueError('Expected a PR label event')
+          if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
+              raise ValueError('Expected a PR event')
+          action = event['action']
+          if action == 'labeled':
+              selection = event['label']['name']
+          elif action in ('opened', 'synchronize', 'reopened', 'ready_for_review'):
+              pr = event['pull_request']
+              if pr['draft'] or pr['head']['repo']['full_name'] != os.environ['GITHUB_REPOSITORY']:
+                  raise ValueError('Automatic AWS smoke requires a non-draft same-repository PR')
+              selection = 'automatic-smoke'
+          else:
+              raise ValueError('Unsupported PR event')
           request = {'pr': event['number'], 'sha': event['pull_request']['head']['sha'],
-                     'label': event['label']['name']}
+                     'label': selection}
           Path('label-request.json').write_text(json.dumps(request))
           PY
       - name: Upload the metadata request

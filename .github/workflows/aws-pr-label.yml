@@ -1,15 +1,19 @@
 name: AWS PR label signal
-run-name: AWS label · PR ${{ github.event.number }} · ${{ github.event.label.name }}
+run-name: AWS PR signal · PR ${{ github.event.number }} · ${{ github.event.label.name || 'deployment smoke' }}
 on:
   pull_request:
     branches: [main]
-    types: [labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 permissions: {}
 cache-mode: none
 jobs:
   signal:
     if: >-
       github.repository == 'AndreKurait/opensearch-migrations' &&
-      contains(fromJSON('["run-eks-tests","run-eks-byos-tests","run-eks-isolated-tests","run-cfn-tests","cdc-tests"]'), github.event.label.name)
+      ((github.event.action == 'labeled' &&
+      contains(fromJSON('["run-eks-tests","run-eks-byos-tests","run-eks-isolated-tests","run-cfn-tests","cdc-tests"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)))
     # The controller checks the resolved merge SHA of this local reusable job.
     uses: ./.github/workflows/aws-pr-label-signal.yml
