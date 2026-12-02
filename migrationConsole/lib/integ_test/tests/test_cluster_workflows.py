@@ -105,3 +105,29 @@ def test_opensearch_3_plugin_installer_uses_configured_mirror(tmp_path):
         expected = [f"{mirror}/raw/opensearch/releases/plugins/{plugin}/3.1.0/{plugin}-3.1.0.zip"
                     if mirror else plugin for plugin in ("repository-s3", "repository-gcs")]
         assert calls == ["install --batch " + plugin for plugin in expected]
+
+
+def test_elasticsearch_2_plugin_installer_uses_configured_mirror(tmp_path):
+    document = yaml.safe_load(CLUSTER_WORKFLOWS.read_text())
+    template = next(t for t in document["spec"]["templates"]
+                    if t["name"] == "elasticsearch-2-4-single-node")
+    source = template["container"]["args"][0]
+    # Render the actual shell heredoc before interpreting its Kubernetes manifest.
+    manifest = source.split("cat <<EOF | kubectl apply -f -\n", 1)[1].split("\nEOF", 1)[0]
+    manifest = manifest.replace("{{inputs.parameters.image-registry-prefix}}", "test-registry/")
+    plugin = tmp_path / "plugin"
+    plugin.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$PLUGIN_CALLS"\n')
+    plugin.chmod(0o755)
+    for mirror in ("", "http://dependency-mirror:8080"):
+        environment = dict(os.environ, CLUSTER_NAME="test-es", NAMESPACE="ma",
+                           DEPENDENCY_MIRROR=mirror, PLUGIN_CALLS=str(tmp_path / "calls"))
+        rendered = subprocess.check_output(
+            ["bash", "-c", "cat <<EOF\n" + manifest + "\nEOF\n"], env=environment, text=True)
+        deployment = next(d for d in yaml.safe_load_all(rendered) if d["kind"] == "Deployment")
+        installer = deployment["spec"]["template"]["spec"]["initContainers"][0]
+        environment.update({entry["name"]: entry["value"] for entry in installer["env"]})
+        command = installer["args"][0].replace("/usr/share/elasticsearch/bin/plugin", str(plugin))
+        subprocess.run(["sh", "-c", command], env=environment, check=True)
+        expected = (mirror + "/raw/elastic-legacy/elasticsearch/release/org/elasticsearch/plugin/"
+                    "cloud-aws/2.4.6/cloud-aws-2.4.6.zip") if mirror else "cloud-aws"
+        assert (tmp_path / "calls").read_text() == "install " + expected + "\n"
