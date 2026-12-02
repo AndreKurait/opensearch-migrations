@@ -309,7 +309,9 @@ def build(ipc, command_line=None):
             'JAVA_HOME': str(java),
             # Seatbelt checks the destination address family. Match the local broker's real IPv4 socket
             # instead of using Java's IPv4-mapped IPv6 default for a literal IPv4 endpoint.
-            'JAVA_TOOL_OPTIONS': '-Djava.net.preferIPv4Stack=true',
+            # ByteBuddy's external attach helper and the target JVM must also share a writable
+            # java.io.tmpdir; the macOS default /tmp is outside the Seatbelt write allowlist.
+            'JAVA_TOOL_OPTIONS': f'-Djava.net.preferIPv4Stack=true -Djava.io.tmpdir={tmp}',
             'JAVA_OPTS': '-Xms64m -Xmx1024m',
             'CI': 'true',
             'GRADLE_USER_HOME': str(home / 'gradle'),
