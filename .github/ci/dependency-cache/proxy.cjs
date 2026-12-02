@@ -517,6 +517,14 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
             verified.set(item.path, identity);
           }
         }
+        // Resolution and file verification can outlive the requesting client.
+        // Its close event has already fired, so the pipeline listeners below
+        // cannot identify that cancellation after the fact.
+        if (res.destroyed) {
+          if (process.env.GITHUB_ACTIONS === 'true' || process.env.CODEBUILD_BUILD_ID)
+            console.info(`Dependency client disconnected ${JSON.stringify({key: resource, stage})}`);
+          return;
+        }
         const etag = `"${digest}"`;
         res.setHeader('etag', etag);
         res.setHeader('accept-ranges', 'bytes');
@@ -540,7 +548,36 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
         res.writeHead(range ? 206 : 200);
         if (req.method === 'HEAD' || !size) { res.end(); return; }
         if (payload) { res.end(range ? payload.subarray(range.start, range.end + 1) : payload); return; }
-        await pipeline(file.createReadStream({start: 0, ...range, autoClose: false}), res);
+        const source = file.createReadStream({start: 0, ...range, autoClose: false});
+        let sourceFailed = false;
+        let peerClosed = false;
+        const sourceError = error => {
+          // pipeline propagates a destination close back into the source.
+          if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE' || !res.destroyed) sourceFailed = true;
+        };
+        const sourceClose = () => {
+          if (!source.readableEnded && !res.destroyed) sourceFailed = true;
+        };
+        const responseClose = () => {
+          if (!res.writableFinished && !sourceFailed) peerClosed = true;
+        };
+        source.once('error', sourceError);
+        source.once('close', sourceClose);
+        res.once('close', responseClose);
+        try {
+          await pipeline(source, res);
+        } catch (error) {
+          if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE' || !peerClosed || sourceFailed) throw error;
+          // The response closed before the file stream failed. Keep this visible,
+          // but do not claim we sent a 502 to a client that already disconnected.
+          if (process.env.GITHUB_ACTIONS === 'true' || process.env.CODEBUILD_BUILD_ID) {
+            console.info(`Dependency client disconnected ${JSON.stringify({key: resource, stage})}`);
+          }
+        } finally {
+          source.off('error', sourceError);
+          source.off('close', sourceClose);
+          res.off('close', responseClose);
+        }
       } finally {
         await file.close();
       }

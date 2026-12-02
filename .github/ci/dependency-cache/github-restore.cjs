@@ -127,7 +127,7 @@ function safeFailure(host, phase, error) {
   const codes = [error?.cause?.code, error?.code, error?.name].filter(value => typeof value === 'string' && /^[a-z0-9_]{1,40}$/i.test(value));
   const reason = `Cache ${phase} at ${host} failed (${codes.join(',') || 'rejected'}).`;
   console.warn(reason);
-  return new Error(reason);
+  return Object.assign(new Error(reason), {code: error?.cause?.code || error?.code});
 }
 
 const downloadArchive = (url, options) => onHostedMac() ? requestGitHub(url, 'archive', options) : fetch(url, options);
@@ -141,7 +141,20 @@ async function safeRestore(
 ) {
   if (paths.length !== 1 || !validMember(paths[0]))
     throw new Error('Expected a single relative cache member');
-  const response = await download(paths, primaryKey, restoreKeys);
+  let response;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      response = await download(paths, primaryKey, restoreKeys);
+      break;
+    } catch (error) {
+      // Metadata is needed before the archive retry loop can help. Retry only
+      // transient service/transport failures; credentials and misses stay terminal.
+      const code = error?.cause?.code || error?.code;
+      if (attempt === 5 || !/^(HTTP_(408|429|5\d\d)|ETIMEDOUT|ECONNRESET|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN)$/.test(code))
+        throw error;
+      await delay(1000 * 2 ** (attempt - 1));
+    }
+  }
   if (!response.ok) return undefined;
   if (
     response.matchedKey !== primaryKey &&
