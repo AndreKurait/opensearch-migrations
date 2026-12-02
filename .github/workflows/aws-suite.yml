@@ -24,12 +24,12 @@ on:
       release: {type: string, default: ''}
 permissions: {}
 concurrency:
-  group: aws-oregon-lane-${{ inputs.lane }}
+  group: aws-ci-lane-${{ inputs.lane }}
   queue: max
 jobs:
   start:
     concurrency:
-      group: aws-oregon-admission
+      group: aws-ci-admission
       queue: max
     if: >-
       github.workflow_ref == 'AndreKurait/opensearch-migrations/.github/workflows/aws-integration.yml@refs/heads/main' &&
