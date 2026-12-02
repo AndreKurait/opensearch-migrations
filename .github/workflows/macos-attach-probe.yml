@@ -1,4 +1,4 @@
-name: Probe macOS npm install
+name: Probe macOS guest Python
 on:
   push:
     branches: [ci/probe-macos-attach]
@@ -6,7 +6,7 @@ permissions: {contents: read}
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -14,54 +14,41 @@ jobs:
         with:
           gradle-cache-enabled: 'false'
           dependency-proxy-enabled: 'true'
-      - name: Run npm install in Seatbelt and print its debug log
+      - name: Test guest Python variants under Seatbelt
         env:
           CI_DEPENDENCY_TEST_SOURCE: ${{ github.workspace }}
         run: |
           python3 - <<'PY'
-          import contextlib
           import importlib.util
+          import json
           import os
-          import tempfile
-          import threading
-          import time
+          import subprocess
+          import urllib.parse
           from pathlib import Path
 
           spec = importlib.util.spec_from_file_location('guard', '.github/ci/network/darwin_guard.py')
           guard = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(guard)
-
-          @contextlib.contextmanager
-          def preserve_logs(prefix):
-              directory = tempfile.mkdtemp(prefix=prefix, dir='/private/tmp')
-              stop = threading.Event()
-
-              def monitor():
-                  while not stop.wait(60):
-                      stamp = time.strftime('%H:%M:%S')
-                      logs = Path(directory) / 'home' / '.npm' / '_logs'
-                      if logs.exists():
-                          for log in sorted(logs.glob('*')):
-                              text = log.read_text(errors='replace')
-                              print(f'===== {stamp} {log.name} ({len(text)} bytes) =====', flush=True)
-                              print(text[-3000:], flush=True)
-                      reports = list(Path(os.environ.get('RUNNER_TEMP', '/tmp')).glob('dependency-proxy-*/origin-requests.jsonl'))
-                      for report in reports:
-                          with report.open() as stream:
-                              print(f'===== {stamp} upstream requests: {sum(1 for _ in stream)} =====', flush=True)
-
-              thread = threading.Thread(target=monitor, daemon=True)
-              thread.start()
-              try:
-                  yield directory
-              finally:
-                  stop.set()
-                  logs = Path(directory) / 'home' / '.npm' / '_logs'
-                  if logs.exists():
-                      for log in sorted(logs.glob('*')):
-                          print(f'===== {log.name} =====')
-                          print(log.read_text(errors='replace')[-60000:])
-
-          guard.guest_directory = preserve_logs
-          guard.build(False, [':migrationConsole:installDependencies', '--info'])
+          proxy = urllib.parse.urlsplit(os.environ['CI_DEPENDENCY_PROXY_URL'])
+          with guard.local_ipc() as ipc:
+              with guard.guest_directory('python-probe-') as directory:
+                  temp = Path(directory).resolve()
+                  profile = temp / 'candidate.sb'
+                  profile.write_text(guard.seatbelt(temp, Path(os.environ['JAVA_HOME']), proxy.port, ipc))
+                  subprocess.run(['/usr/bin/sudo', '-n', '/usr/sbin/chown', '-R', str(guard.GUEST_UID), str(temp)], check=True)
+                  subprocess.run(['/usr/bin/sudo', '-n', '/bin/chmod', '0755', str(temp)], check=True)
+                  prefix = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-I',
+                            str(Path('.github/ci/network/darwin_guard.py').resolve()), 'guest']
+                  base = {'HOME': str(temp), 'PATH': '/usr/bin:/bin', 'TMPDIR': str(temp)}
+                  code = 'import sys; print(sys.version); print(sys.executable)'
+                  for label, env, argv in [
+                      ('baseline', base, ['/usr/bin/python3', '-c', code]),
+                      ('clt', {**base, 'DEVELOPER_DIR': '/Library/Developer/CommandLineTools'}, ['/usr/bin/python3', '-c', code]),
+                      ('homebrew', {**base, 'PATH': '/opt/homebrew/bin:/usr/bin:/bin'}, ['python3', '-c', code]),
+                  ]:
+                      result = subprocess.run(prefix + [json.dumps(env), str(profile)] + argv,
+                                              capture_output=True, text=True)
+                      print(f'===== {label} rc={result.returncode} =====')
+                      print(result.stdout[-2000:])
+                      print(result.stderr[-2000:])
           PY
