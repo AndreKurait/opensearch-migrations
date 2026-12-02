@@ -32,8 +32,10 @@
         return 0
       fi
       if echo "$output" | grep -q 'Not Found\|NoSuchBucket'; then
-        echo "Bucket '$bucket' does not exist."
-        return 2
+        if [ "$attempt" -eq "$max_retries" ]; then
+          echo "Bucket '$bucket' does not exist."
+          return 2
+        fi
       fi
       if echo "$output" | grep -q 'AccessDenied'; then
         echo "Bucket exists but access denied."
