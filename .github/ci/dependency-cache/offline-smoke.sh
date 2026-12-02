@@ -32,10 +32,10 @@ workdir=${CI_HERMETIC_WORKDIR:-.}
 # The trusted standalone harness can be run and tested before it has been added to a developer checkout.
 # Candidate suites get their own read-only /source; the default smoke itself is supplied by the trusted checkout.
 mkdir "$staging/harness"
-cp "$launcher_dir/offline-relay.cjs" "$launcher_dir/smoke.cjs" "$launcher_dir/corretto.cjs" "$staging/harness/"
+cp "$launcher_dir/offline-relay.cjs" "$launcher_dir/smoke.cjs" "$launcher_dir/corretto.cjs" "$launcher_dir/gradle-wrapper.cjs" "$staging/harness/"
 # These trusted, public registry mappings are literal data only; the guest never obtains the outer Docker socket.
 node -e 'process.stdout.write(require(process.argv[1]).containersConfig("127.0.0.1", "__GUEST_PORT__"))' "$launcher_dir/client-routing.cjs" > "$staging/harness/registries.conf.in"
-allow=(CI PYTEST_ADDOPTS KAFKA_TRAFFIC_TOPIC KAFKA_TRAFFIC_GROUP_ID OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED)
+allow=(CI PYTEST_ADDOPTS KAFKA_TRAFFIC_TOPIC KAFKA_TRAFFIC_GROUP_ID OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED CI_GRADLE_BUILD_CACHE_PUSH)
 # Avoid arbitrary environment forwarding. Fixed independent test configuration is passed as arguments or these scalar values.
 for name in "${allow[@]}"; do
   value=${!name-}; [[ -z "$value" || "$value" != *$'\n'* ]] || { echo "Invalid workflow value $name" >&2; exit 1; }
@@ -55,6 +55,7 @@ args=(--unshare-all --unshare-user --disable-userns --die-with-parent --new-sess
   --dir /etc --ro-bind "$staging/hosts" /etc/hosts --ro-bind "$staging/resolv.conf" /etc/resolv.conf
   --ro-bind "$staging/passwd" /etc/passwd --ro-bind "$staging/group" /etc/group --ro-bind "$staging/nsswitch.conf" /etc/nsswitch.conf
   --dir /home --dir /home/worker --dir /work --dir /tools --dir /tools/bin
+  --ro-bind "$(realpath "$(command -v awk)")" /tools/bin/awk
   --ro-bind "$staging/source" /source --ro-bind "$staging/harness" /harness
   --ro-bind "$node_bin" /tools/bin/node --ro-bind "$skopeo_bin" /tools/bin/skopeo --ro-bind "$java_home" /tools/jdk
   --ro-bind "$npm_package" /tools/npm --ro-bind "$staging/npm" /tools/bin/npm
@@ -68,16 +69,25 @@ if [[ -n "${CI_HERMETIC_OUTPUT_DIR:-}" ]]; then
   mkdir -m 700 -- "$output"
   args+=(--bind "$output" /export --setenv CI_HERMETIC_OUTPUT_DIR /export)
 fi
+library_dirs=()
 if [[ "$python_prefix" != /usr ]]; then
-  # Bind only the Python installation, never the hosted runner's HOME or credential/config directories.
-  args+=(--ro-bind "$python_prefix" /tools/python --symlink /tools/python/bin/python3 /tools/bin/python3)
+  # Hosted CPython uses its installation path to locate its shared library and venv base interpreter.
+  args+=(--ro-bind "$python_prefix" "$python_prefix" --symlink "$python_prefix/bin/python3" /tools/bin/python3)
+  library_dirs+=("$python_prefix/lib")
 fi
 [[ ! -d /usr/lib64 ]] || args+=(--symlink usr/lib64 /lib64)
 # Select only the local, public runtime data these binaries need; never mount all of /etc.
 for dir in /etc/java /etc/ssl/certs /etc/crypto-policies /etc/pki/java /etc/pki/ca-trust/extracted/java /etc/ssl/certs/java; do
   [[ ! -e "$dir" ]] || args+=(--ro-bind "$(realpath "$dir")" "$dir")
 done
-if [[ -n "${CI_DEPENDENCY_TOOL_LIB_DIR:-}" ]]; then args+=(--ro-bind "$(realpath "$CI_DEPENDENCY_TOOL_LIB_DIR")" /tools/lib --setenv LD_LIBRARY_PATH /tools/lib); fi
+if [[ -n "${CI_DEPENDENCY_TOOL_LIB_DIR:-}" ]]; then
+  args+=(--ro-bind "$(realpath "$CI_DEPENDENCY_TOOL_LIB_DIR")" /tools/lib)
+  library_dirs+=(/tools/lib)
+fi
+if (( ${#library_dirs[@]} )); then
+  library_path=$(IFS=:; echo "${library_dirs[*]}")
+  args+=(--setenv LD_LIBRARY_PATH "$library_path")
+fi
 if [[ -n "${GRADLE_BIN:-}" ]]; then
   gradle_dir=$(dirname "$(dirname "$(realpath "$GRADLE_BIN")")")
   args+=(--ro-bind "$gradle_dir" /tools/gradle --setenv GRADLE_BIN /tools/gradle/bin/gradle)
@@ -93,6 +103,9 @@ cleanup_host() {
 }
 trap cleanup_host EXIT
 bubblewrap=$(realpath "$(command -v bwrap)")
+if ! "$bubblewrap" --help | grep -q -- '--disable-userns'; then
+  echo 'Hermetic jobs require bubblewrap 0.8+ (for example Ubuntu 24.04) to disable nested user namespaces' >&2; exit 1
+fi
 probe_namespace() { "$bubblewrap" --unshare-all --unshare-user --disable-userns --ro-bind / / -- /bin/true 2>/dev/null; }
 if ! probe_namespace; then
   if [[ "$(stat -c '%u' "$bubblewrap")" != 0 || -w "$bubblewrap" || ! -r /sys/module/apparmor/parameters/enabled ]] ||

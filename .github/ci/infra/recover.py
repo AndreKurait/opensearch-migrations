@@ -21,7 +21,7 @@ def recent_builds(client, project):
     cutoff = datetime.now(timezone.utc) - timedelta(days=2)
     token = {}
     while True:
-        page = client.list_builds_for_project(projectName=project, sortOrder='DESCENDING', **token)
+        page = client.list_builds_for_project(projectName=project, **token)
         if page['ids']:
             builds = client.batch_get_builds(ids=page['ids'])['builds']
             yield from (build for build in builds if build['startTime'] >= cutoff)
@@ -97,9 +97,10 @@ def handler(event, context):
         stop_cancelled_attempts(client, past, project)
     recovery = []
     for build in candidates:
-        if build['projectName'] != project or build['buildStatus'] not in FAILED:
-            continue
         env = variables(build)
+        separate = env.get('CI_SEPARATE_CLEANUP') == 'true' and build['buildStatus'] == 'SUCCEEDED'
+        if build['projectName'] != project or (build['buildStatus'] not in FAILED and not separate):
+            continue
         stage = env.get('CI_STAGE', '')
         suite = env.get('CI_SUITE', '')
         if env.get('CI_MODE') == 'cleanup' or not re.fullmatch(r'ci-[a-z0-9]{1,12}', stage):
@@ -111,9 +112,14 @@ def handler(event, context):
         if len(attempts) >= 3 or any(b['buildStatus'] not in FAILED for b in attempts):
             continue
         overrides = {'CI_STAGE': stage, 'CI_SUITE': suite, 'CI_MODE': 'cleanup', 'CI_RECOVER_BUILD': build['id']}
+        if env.get('CI_DEPENDENCY_MODE') == 'replay':
+            overrides['CI_DEPENDENCY_MODE'] = 'replay'
         key = hashlib.sha256(f"{build['id']}/{len(attempts)}".encode()).hexdigest()
         variables_override = [{'name': k, 'value': v} for k, v in overrides.items()]
-        started = client.start_build(projectName=project, timeoutInMinutesOverride=150, idempotencyToken=key,
+        role = {}
+        if build.get('serviceRole') and build['serviceRole'] == os.environ.get('MAIN_WORKER_ROLE'):
+            role = {'serviceRoleOverride': build['serviceRole']}
+        started = client.start_build(projectName=project, **role, timeoutInMinutesOverride=150, idempotencyToken=key,
                                      environmentVariablesOverride=variables_override)
         recovery.append(started['build']['id'])
         if len(recovery) == 4:

@@ -41,7 +41,10 @@ def handler(event, context):
     real = boto3.client('eks').describe_cluster(name=cluster)['cluster']
     role = real['roleArn']
     prefix = f'arn:aws:iam::{account}:role/{matched[1]}-'
-    if not role.startswith(prefix) or 'EKSInfraMigrationsEKSClusterRole' not in role:
+    suffix = role.removeprefix(prefix)
+    if not role.startswith(prefix) or (
+            suffix not in {'ma-eks-control', 'build-eks-control'} and
+            'EKSInfraMigrationsEKSClusterRole' not in suffix):
         raise ValueError('Expected the bounded CI control-plane role')
     query = {'LookupAttributes': [{'AttributeKey': 'ReadOnly', 'AttributeValue': 'false'}],
              'StartTime': start, 'EndTime': end, 'MaxResults': 50}

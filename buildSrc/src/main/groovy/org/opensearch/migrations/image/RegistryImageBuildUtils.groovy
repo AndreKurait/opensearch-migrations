@@ -9,6 +9,22 @@ import org.opensearch.migrations.common.CommonUtils
 class RegistryImageBuildUtils {
     private static boolean builderWarningShown = false
 
+    static List<String> awsLayerCache(String ref, boolean export) {
+        def repository = System.getenv('CI_AWS_BUILDKIT_CACHE')
+        if (!repository || (export && System.getenv('CI_AWS_BUILDKIT_WRITE') != 'true')) return []
+        // ECR's single-repository formatter puts the service and architecture in the tag.
+        def tag = ref.substring(ref.lastIndexOf(':') + 1)
+        if (!(tag ==~ /migrations_[a-zA-Z0-9_.-]+_cache(?:_amd64|_arm64)?/)) return []
+        def target = "type=registry,ref=${repository}:${tag}"
+        return [(export ? "${target},mode=max,image-manifest=true,oci-mediatypes=true" : target).toString()]
+    }
+
+    private static List<String> remoteCacheImports(List<String> refs) {
+        def endpoint = System.getenv('CI_BUILDKIT_CACHE_ENDPOINT')
+        def hosted = endpoint ? refs.collect { "type=registry,ref=${endpoint}/${it.substring(it.indexOf('/') + 1)}".toString() } : []
+        return hosted + refs.collectMany { awsLayerCache(it, false) }
+    }
+
     static class Registry { // Helper object
         final String hostUrl      // For Jib, which runs in the JVM directly (e.g., localhost:5001)
         final String containerUrl // For BuildKit, which runs in a container (e.g., docker-registry:5000)
@@ -562,6 +578,8 @@ class RegistryImageBuildUtils {
                                 "--cache-to=type=registry,ref=${cacheDestination}${suffix},mode=max,ignore-error=true",
                                 "--cache-from=type=registry,ref=${cacheDestination}${suffix}"
                         ]
+                        awsLayerCache("${cacheDestination}${suffix}", true).each { fullArgs.add("--cache-to=${it}") }
+                        remoteCacheImports(["${cacheDestination}${suffix}"]).each { fullArgs.add("--cache-from=${it}") }
                         staticBuildArgFlags.each { fullArgs.add(it) }
                         resolveIntermediateArgs(suffix).each { fullArgs.add(it) }
                         fullArgs.add("\"${contextPath}\"")
@@ -601,6 +619,8 @@ class RegistryImageBuildUtils {
                             "--cache-from=type=registry,ref=${cacheDestination}_arm64"
                     ]
                     staticBuildArgFlags.each { fullArgs.add(it) }
+                    awsLayerCache(cacheDestination, true).each { fullArgs.add("--cache-to=${it}") }
+                    remoteCacheImports([cacheDestination, "${cacheDestination}_amd64", "${cacheDestination}_arm64"]).each { fullArgs.add("--cache-from=${it}") }
                     resolveIntermediateArgs("").each { fullArgs.add(it) }
                     fullArgs.add("\"${contextPath}\"")
                     commandLine 'sh', '-c', fullArgs.join(" ")
@@ -750,6 +770,7 @@ class RegistryImageBuildUtils {
                             cacheFrom.add("type=registry,ref=${cacheDestination}_arm64".toString())
                         }
 
+                        cacheFrom.addAll(remoteCacheImports(cacheFrom.collect { it.substring('type=registry,ref='.length()) }))
                         def targetName = cfg.serviceName.toString()
                         targetsForPhase << targetName
                         serviceToPhase[targetName] = phaseName
@@ -769,7 +790,7 @@ class RegistryImageBuildUtils {
                                 args        : buildArgs,
                                 platforms   : architecture == "multi" ? ["linux/amd64", "linux/arm64"] : ["linux/${architecture}".toString()],
                                 "cache-from": cacheFrom,
-                                "cache-to"  : ["type=registry,ref=${cacheDestination}${cacheSuffix},mode=max,ignore-error=true".toString()]
+                                "cache-to"  : ["type=registry,ref=${cacheDestination}${cacheSuffix},mode=max,ignore-error=true".toString()] + awsLayerCache("${cacheDestination}${cacheSuffix}", true)
                         ]
                     }
                     bakeDefinition.group[phaseName] = [targets: targetsForPhase]
@@ -799,7 +820,24 @@ class RegistryImageBuildUtils {
                             "--push",
                             phaseName
                     ]
-                    args.join(" ")
+                    def publish = args.join(" ")
+                    // Each native BuildKit node exports only its platform's cache. Preserve both
+                    // manifests after the full image and its multi-platform metadata have been pushed.
+                    if (architecture == "multi" && System.getenv('CI_AWS_BUILDKIT_WRITE') == 'true') {
+                        def exports = ['amd64', 'arm64'].collect { arch ->
+                            def overrides = bakeDefinition.group[phaseName].targets.collectMany { name ->
+                                def ref = bakeDefinition.target[name]['cache-from'][0].substring('type=registry,ref='.length())
+                                def caches = awsLayerCache("${ref}_${arch}", true)
+                                caches.collect { "--set '${name}.cache-to=${it}'" }
+                            }
+                            if (!overrides) return ''
+                            return "docker buildx bake --progress=plain -f \"${outputFile.absolutePath}\" --builder ${builder} " +
+                                    "--set '*.platform=linux/${arch}' --set '*.output=type=cacheonly' " +
+                                    overrides.join(' ') + " ${phaseName}"
+                        }.findAll { it }
+                        return ([publish] + exports).join(' && ')
+                    }
+                    publish
                 }
                 commandLine 'sh', '-c', commands.join(" && ")
             }

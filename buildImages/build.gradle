@@ -39,6 +39,15 @@ def getRepoNameIfPublishing = { Map cfg ->
 
 def correttoBase = ptc.baseImageConfig("docker.io", "library", "amazoncorretto", "21-al2023-headless")
 
+// Jib fetches its base directly, independently of the Docker daemon's registry mirror.
+def dependencyRegistry = providers.environmentVariable('CI_DEPENDENCY_PROXY_URL').orNull
+if (dependencyRegistry) {
+    // Jib checks for plugin updates outside its configured image registry.
+    System.setProperty('jib.disableUpdateChecks', 'true')
+    def authority = new URI(dependencyRegistry).authority
+    correttoBase.baseImageOverride = "${authority}/dockerhub/library/${correttoBase.baseImageName}:${correttoBase.baseImageTag}"
+}
+
 def defaultJvmFlags = ['-XX:MaxRAMPercentage=80.0', '-XX:+ExitOnOutOfMemoryError']
 
 def jibProjects = [
@@ -127,6 +136,11 @@ def buildKitProjects = [
         ]
 ]
 
+def ciPackageEndpoint = providers.environmentVariable('CI_BUILDKIT_PACKAGE_ENDPOINT')
+        .orElse(providers.environmentVariable('CI_DEPENDENCY_REGISTRY_ENDPOINT')).getOrElse('')
+
+def goProxy = ciPackageEndpoint ? "http://${ciPackageEndpoint}/gomod" : (System.getenv('GOPROXY') ?: '')
+
 def k6Entry = [
     // Load-test-only k6 runtime for the Kubernetes integration. It contains a pinned
     // k6 executable with the Valkey-compatible xk6-redis extension plus the scenarios,
@@ -139,7 +153,7 @@ def k6Entry = [
     // through rather than naming a mirror here; empty is identical to unset, which is the Go
     // default. Networks that block proxy.golang.org set GOPROXY in the environment instead.
     buildArgs: [
-        GOPROXY: System.getenv("GOPROXY") ?: ""
+        GOPROXY: goProxy
     ]
 ]
 
@@ -153,7 +167,8 @@ def k6OperatorEntry = [
     // The image build downloads Go modules for its tests and the controller, so it honors the
     // builder's GOPROXY the same way as k6Runner above.
     buildArgs: [
-        GOPROXY: System.getenv("GOPROXY") ?: "",
+        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
+        GOPROXY: goProxy,
         BUILDER_IMAGE: ptc.rewrite(
             "docker.io/library/golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648"
         ),
@@ -197,6 +212,7 @@ def customESEntries = [
                 imageName:  "custom-elasticsearch",
                 imageTag:   "1.5.2",
                 buildArgs: [
+                        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
                         CORRETTO_VERSION: "8",
                         BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine"),
                         DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
@@ -212,6 +228,7 @@ def customESEntries = [
                 imageName:  "custom-elasticsearch",
                 imageTag:   "2.4.6",
                 buildArgs: [
+                        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
                         CORRETTO_VERSION: "8",
                         BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine"),
                         DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
@@ -227,6 +244,7 @@ def customESEntries = [
                 imageName:  "custom-elasticsearch",
                 imageTag:   "5.6.16",
                 buildArgs: [
+                        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
                         CORRETTO_VERSION: "8",
                         BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine"),
                         DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
@@ -242,6 +260,7 @@ def customESEntries = [
                 imageName:  "custom-elasticsearch",
                 imageTag:   "6.8.23",
                 buildArgs: [
+                        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
                         CORRETTO_VERSION: "11",
                         BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:11-al2023-headless"),
                         DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
@@ -257,6 +276,7 @@ def customESEntries = [
                 imageName:  "custom-elasticsearch",
                 imageTag:   "7.10.2",
                 buildArgs: [
+                        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
                         CORRETTO_VERSION: "11",
                         BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:11-al2023-headless"),
                         DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
@@ -272,6 +292,7 @@ def customESEntries = [
                 imageName:  "custom-elasticsearch",
                 imageTag:   "8.19.14",
                 buildArgs: [
+                        CI_PACKAGE_ENDPOINT: ciPackageEndpoint,
                         CORRETTO_VERSION: "17",
                         BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:17-al2023-headless"),
                         DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
@@ -312,7 +333,13 @@ if (!rootProject.findProperty('skipTestImages')?.toString()?.toBoolean()) {
     ]
 }
 
+def rpmConsumers = ['elasticsearchTestConsole', 'reindexFromSnapshot', 'migrationConsoleBase', 'elasticsearchWithSearchGuard']
+def ciPackageSetup = rootProject.file('custom-es-images/dockerfiles/configure-ci-packages.sh').bytes.encodeBase64().toString()
 buildKitProjects.each { cfg ->
+    if (ciPackageEndpoint && cfg.serviceName in rpmConsumers) {
+        cfg.buildArgs.CI_PACKAGE_ENDPOINT = ciPackageEndpoint
+        cfg.buildArgs.CI_PACKAGE_SETUP = ciPackageSetup
+    }
     cfg.repoName = getRepoNameIfPublishing(cfg)
 }
 testBuildKitProjects.each { cfg ->

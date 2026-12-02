@@ -6,7 +6,7 @@ const {mkdtemp, readFile, rm, stat, writeFile} = require('node:fs/promises');
 const {createHash} = require('node:crypto');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
-const {openLocalRecorder, readReceipt, MAX_RECEIPT_BYTES, MAX_RECEIPT_ENTRIES} = require('./receipts.cjs');
+const {openLocalRecorder, readReceipt, isFreshEntry, reusableRecordingEntry, MAX_RECEIPT_BYTES, MAX_RECEIPT_ENTRIES} = require('./receipts.cjs');
 const {startProxy} = require('./proxy.cjs');
 
 test('an OCI HEAD followed by concurrent full and ranged GETs downloads the blob once', async t => {
@@ -33,6 +33,7 @@ test('an OCI HEAD followed by concurrent full and ranged GETs downloads the blob
     assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes);
     assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(1, 4));
     assert.equal(downloads, 1);
+    assert.deepEqual(recorder.metrics, {originLookups: 1, originPayloadBytes: bytes.length});
   } finally { await proxy.close(); await recorder.close(); }
 });
 
@@ -86,4 +87,129 @@ test('rejects extra fields, unsafe origins, duplicates, stale time, false digest
   assert.throws(() => readReceipt(JSON.stringify(Array(MAX_RECEIPT_ENTRIES + 1).fill(null)), now), /count/);
   assert.throws(() => readReceipt(Buffer.alloc(MAX_RECEIPT_BYTES + 1), now), /size/);
   assert.throws(() => readReceipt('{"exports":["/raw/test/x"]}', now), /count/);
+});
+
+test('normal hosted recording uses published package metadata and known 404s without origin traffic', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'cache-first-metadata-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const metadata = {digest: 'a'.repeat(64), path: '/published/file', size: 1};
+  const recorder = await openLocalRecorder({receiptFile: path.join(dir, 'receipt'),
+    lookup: async key => key === '/npm/test' ? metadata : null,
+    fetchArtifact: () => assert.fail('unexpected public origin download')});
+  assert.deepEqual(await recorder.resolve('/npm/test'), metadata);
+  assert.equal(await recorder.resolve('/pypi/simple/no-package'), null);
+  const observations = await recorder.close();
+  assert.equal(observations.length, 2);
+});
+
+test('AL2023 snapshot reads stay warm while mirror lists and negative results expire', () => {
+  const snapshot = `/raw/al2023/core/guids/${'a'.repeat(64)}/x86_64/repodata/repomd.xml`;
+  const mirror = '/raw/al2023/core/mirrors/latest/x86_64/mirror.list';
+  const verifiedAt = 0;
+  assert.equal(isFreshEntry({key: snapshot, verifiedAt}, 600_000), true);
+  assert.equal(isFreshEntry({key: mirror, verifiedAt}, 600_000), false);
+  assert.equal(isFreshEntry({key: snapshot, verifiedAt, missing: true}, 600_000), false);
+});
+
+test('offline misses fail the request and leave a path-only receipt for protected publication', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'offline-receipt-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const receiptFile = path.join(dir, 'requests.json');
+  const key = '/maven/org/example/example.jar';
+  const accessed = Date.now();
+  const recorder = await openLocalRecorder({receiptFile, now: () => accessed, fetchArtifact: async () => {
+    throw Object.assign(new Error('offline miss'), {code: 'UNPUBLISHED_DEPENDENCY'});
+  }});
+  await assert.rejects(recorder.resolve(key), {code: 'UNPUBLISHED_DEPENDENCY'});
+  await assert.rejects(recorder.resolve(key), {code: 'UNPUBLISHED_DEPENDENCY'});
+  await recorder.close();
+  assert.deepEqual(readReceipt(await readFile(receiptFile)), [{key, accessed}]);
+});
+
+test('a recorded OCI HEAD observes the digest without restoring the layer until its first GET', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'record-metadata-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const data = Buffer.from('layer');
+  const digest = createHash('sha256').update(data).digest('hex');
+  const key = `/v2/dockerhub/library/test/blobs/sha256:${digest}`;
+  const item = {digest, size: data.length, type: 'application/octet-stream'};
+  let restores = 0;
+  const recorder = await openLocalRecorder({receiptFile: path.join(dir, 'receipt'), lookup: async () => {
+    restores++;
+    const file = path.join(dir, 'layer');
+    await writeFile(file, data);
+    return {...item, path: file};
+  }});
+  const proxy = await startProxy({catalog: new Map([[key, item]]), observeMetadata: recorder.observeMetadata,
+    resolve: recorder.resolve});
+  t.after(proxy.close);
+  assert.equal((await fetch(proxy.url + key, {method: 'HEAD'})).status, 200);
+  assert.equal(restores, 0);
+  for (let i = 0; i < 2; i++) assert.deepEqual(Buffer.from(await (await fetch(proxy.url + key)).arrayBuffer()), data);
+  assert.equal(restores, 1);
+  const rows = await recorder.close();
+  assert.deepEqual(rows.map(({key, digest}) => ({key, digest})), [{key, digest}]);
+});
+
+
+test('recording workers reuse published indexes until publisher refresh while misses expire normally', () => {
+  const entry = {key: '/npm/example', verifiedAt: 0, accessed: 600_000};
+  assert.equal(isFreshEntry(entry, 600_000), false);
+  assert.equal(reusableRecordingEntry(entry, 600_000), true);
+  assert.equal(reusableRecordingEntry({...entry, missing: true}, 600_000), false);
+  assert.equal(reusableRecordingEntry(entry, 86_400_000), false);
+});
+
+test('recorders reuse a published negative release plugin marker while the publisher rechecks it', () => {
+  const key = '/maven/example/example.gradle.plugin/1.0/example.gradle.plugin-1.0.jar';
+  const entry = {key, missing: true, verifiedAt: 0};
+  assert.equal(isFreshEntry(entry, 600_000), false);
+  assert.equal(reusableRecordingEntry(entry, 600_000), true);
+  assert.equal(reusableRecordingEntry(entry, 86_400_000), false);
+  assert.equal(reusableRecordingEntry({...entry, key: key.replace('/1.0/', '/1.0-SNAPSHOT/')}, 600_000), false);
+});
+
+test('workers reuse release image tags for at most a day while the publisher refreshes them', () => {
+  const prefix = '/v2/dockerhub/testcontainers/ryuk/manifests/';
+  const entry = {key: prefix + '0.8.1', verifiedAt: 0};
+  assert.equal(isFreshEntry(entry, 600_000), false);
+  assert.equal(reusableRecordingEntry(entry, 600_000), true);
+  assert.equal(reusableRecordingEntry(entry, 86_400_000), false);
+  for (const tag of ['2', '2.8', 'latest', 'v1.31.6-k3s1', '2.4.66-alpine']) {
+    const version = {...entry, key: prefix + tag};
+    assert.equal(reusableRecordingEntry(version, 600_000), true);
+    assert.equal(reusableRecordingEntry(version, 86_400_000), false);
+  }
+  assert.equal(reusableRecordingEntry({...entry, key: prefix + 'custom'}, 600_000), false);
+  assert.equal(reusableRecordingEntry({...entry, missing: true}, 600_000), false);
+});
+
+test('cached Maven artifact absences require an existing release POM for extended reuse', () => {
+  const base = '/maven/org/example/demo/1.2.3/demo-1.2.3';
+  const catalog = new Map([[base + '.pom', {digest: 'a'.repeat(64)}]]);
+  for (const ext of ['.jar', '.module']) {
+    const entry = {key: base + ext, verifiedAt: 0, missing: true};
+    assert.equal(reusableRecordingEntry(entry, 600_000, catalog), true);
+    assert.equal(reusableRecordingEntry(entry, 600_000, new Map()), false);
+    assert.equal(reusableRecordingEntry(entry, 86_400_000, catalog), false);
+  }
+});
+
+test('AL2023 RPMs remain fresh only when the content matches the blobstore digest', () => {
+  const digest = 'a'.repeat(64);
+  const key = `/raw/al2023/blobstore/${digest}/curl.x86_64.rpm`;
+  const entry = {key, digest, verifiedAt: 0};
+  assert.equal(isFreshEntry(entry, 86_400_000), true);
+  assert.equal(isFreshEntry({...entry, digest: 'b'.repeat(64)}, 86_400_000), false);
+  assert.equal(isFreshEntry({...entry, missing: true}, 86_400_000), false);
+});
+
+test('recorders reuse verified Alpine release packages within the publisher refresh window', () => {
+  const key = '/raw/alpine/v3.24/community/x86_64/shadow-4.20.4-r0.apk';
+  const entry = {key, verifiedAt: 0};
+  assert.equal(reusableRecordingEntry(entry, 600_000), true);
+  assert.equal(isFreshEntry(entry, 600_000), false);
+  assert.equal(reusableRecordingEntry(entry, 86_400_000), false);
+  assert.equal(reusableRecordingEntry({...entry, missing: true}, 600_000), false);
+  assert.equal(reusableRecordingEntry({...entry, key: key.replace('/v3.24/', '/edge/')}, 600_000), false);
 });

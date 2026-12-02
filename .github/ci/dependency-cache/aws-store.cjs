@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const {createRequire} = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
+const {isFreshEntry} = require('./receipts.cjs');
 const {pipeline} = require('node:stream/promises');
 
 const prefix = 'dependency-cache/v1';
@@ -22,7 +23,7 @@ function awsStorage(bucket) {
   // Installed only inside the AWS worker. PR jobs require only the GitHub cache client.
   const awsRequire = createRequire(path.join(__dirname, 'aws/package.json'));
   const {S3Client, PutObjectCommand, GetObjectCommand, paginateListObjectsV2} = awsRequire('@aws-sdk/client-s3');
-  const s3 = new S3Client({region: 'us-west-2'});
+  const s3 = new S3Client({region: process.env.AWS_REGION || 'us-west-2'});
   return {
     async put(key, filename, digest, etag) {
       const options = {Bucket: bucket, Key: key, ContentLength: (await fs.stat(filename)).size,
@@ -67,19 +68,20 @@ async function checkFile(filename, {digest, size}) {
 }
 
 function checkEntry(entry, validateKey) {
+  const verifiedAt = entry?.verifiedAt ?? entry?.accessed;
   if (!entry || typeof entry.key !== 'string' || validateKey(entry.key) !== entry.key ||
-      !Number.isSafeInteger(entry.accessed) || entry.accessed < 0) {
+      !Number.isSafeInteger(entry.accessed) || entry.accessed < 0 || !Number.isSafeInteger(verifiedAt) || verifiedAt < 0) {
     throw new Error('Invalid trusted dependency receipt');
   }
   if (entry.missing === true) {
     if (entry.digest !== null || entry.size !== 0 || entry.type !== '') throw new Error('Invalid missing receipt');
-    return {key: entry.key, missing: true, digest: null, size: 0, type: '', accessed: entry.accessed};
+    return {key: entry.key, missing: true, digest: null, size: 0, type: '', accessed: entry.accessed, verifiedAt};
   }
   if (!isDigest(entry.digest) || !Number.isSafeInteger(entry.size) || entry.size < 0 ||
       typeof entry.type !== 'string' || !entry.type || entry.type.length > 256 || /[\r\n]/.test(entry.type)) {
     throw new Error('Invalid dependency representation');
   }
-  return {key: entry.key, digest: entry.digest, size: entry.size, type: entry.type, accessed: entry.accessed};
+  return {key: entry.key, digest: entry.digest, size: entry.size, type: entry.type, accessed: entry.accessed, verifiedAt};
 }
 
 async function loadShard(storage, key, temp, validateKey) {
@@ -102,7 +104,9 @@ async function loadShard(storage, key, temp, validateKey) {
 
 function newer(a, b) {
   // A deterministic tie order ensures identical results regardless of which writer wins the S3 update.
-  return !b || a.accessed > b.accessed || (a.accessed === b.accessed && (a.digest || '') > (b.digest || ''));
+  if (!b) return true;
+  if (a.verifiedAt !== b.verifiedAt) return a.verifiedAt > b.verifiedAt;
+  return a.accessed > b.accessed || (a.accessed === b.accessed && (a.digest || '') > (b.digest || ''));
 }
 
 function observedTime(value, now) {
@@ -160,8 +164,11 @@ async function openRecorder(options = {}) {
     }
     const known = catalog.get(shardKey(key))?.entries.get(key);
     let state;
-    if (known && isDigest(observation?.digest) && known.digest === observation.digest) {
-      // This exact key/digest mapping was already verified by a trusted upstream fetch. A touch needs no blob I/O.
+    const pinned = key.startsWith('/v2/') ? /\/(?:blobs|manifests)\/sha256:([a-f0-9]{64})$/.exec(key)?.[1] : undefined;
+    const mutableManifest = key.startsWith('/v2/') && key.includes('/manifests/') && !pinned;
+    const expected = observation ? observation.digest : pinned;
+    if (known && isDigest(expected) && known.digest === expected && isFreshEntry(known, current)) {
+      // Trusted key/digest observations and digest-addressed OCI URLs can use the same verified mapping.
       state = {entry: known};
     } else {
       const identity = JSON.stringify([key, observation?.digest || null, Boolean(observation?.missing)]);
@@ -170,11 +177,17 @@ async function openRecorder(options = {}) {
           const filename = path.join(temp, randomUUID());
           const data = await proxy.fetchPublic(key, filename);
           if ((observation?.digest && data?.digest !== observation.digest) || (observation?.missing && data !== null)) {
-            throw new Error('Public origin no longer matches the main-worker dependency observation');
+            // Registry indexes can change between a build and its asynchronous receipt import.
+            // Publish only the fresh bytes fetched by this worker from the fixed registry.
+            if (wantFile || !observation.digest || !data || !(mutableManifest || proxy.isPackageIndex?.(key))) {
+              throw new Error(`Public origin no longer matches the main-worker dependency observation for ${key}`);
+            }
+            console.info(`Refreshed changed registry metadata ${key}`);
           }
-          const entry = checkEntry(data === null ? {key, missing: true, digest: null, size: 0, type: '', accessed: observedAt} :
-            {key, digest: data.digest, size: data.size, type: data.type, accessed: observedAt}, proxy.validateKey);
-          if (data !== null) {
+          const entry = checkEntry(data === null ? {key, missing: true, digest: null, size: 0, type: '', accessed: observedAt, verifiedAt: current} :
+            {key, digest: data.digest, size: data.size, type: data.type, accessed: observedAt, verifiedAt: current}, proxy.validateKey);
+          if (data !== null && entry.digest !== known?.digest) {
+            // A catalog digest already references a verified, immutable S3 object.
             // fetchPublic hashes while streaming; S3 validates the same checksum before accepting the file.
             await storage.put(blobKey(entry.digest), filename, entry.digest);
           }
@@ -184,6 +197,9 @@ async function openRecorder(options = {}) {
       }
       state = await requests.get(identity);
     }
+    if (wantFile && observation?.digest && state.entry.digest !== observation.digest) {
+      throw new Error(`Public origin no longer matches the main-worker dependency observation for ${key}`);
+    }
     const entry = {...state.entry, accessed: observedAt};
     if (newer(entry, entries.get(key))) entries.set(key, entry);
     if (!wantFile) return entry;
@@ -192,7 +208,12 @@ async function openRecorder(options = {}) {
       if (!files.has(entry.digest)) {
         const filename = path.join(temp, randomUUID());
         files.set(entry.digest, storage.get(blobKey(entry.digest), filename)
-          .then(() => checkFile(filename, entry)).then(() => filename));
+          .then(() => checkFile(filename, entry)).then(() => filename)
+          .catch(async error => {
+            files.delete(entry.digest);
+            await fs.rm(filename, {force: true});
+            throw error;
+          }));
       }
       state.filename = await files.get(entry.digest);
     }
@@ -257,9 +278,16 @@ async function openPublisher(options = {}) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'main-dependency-publisher-'));
   const entries = new Map();
   try {
-    const catalog = await readCatalog(storage, temp, proxy.validateKey);
+    // An older native reader can serve its existing routes after the publisher adds new ones.
+    // Validate all row metadata and shard bindings before exposing only locally supported keys.
+    const catalog = await readCatalog(storage, temp, options.supportedRoutesOnly ? key => key : proxy.validateKey);
     for (const shard of catalog.values()) {
-      for (const [key, value] of shard.entries) entries.set(key, value);
+      for (const [key, value] of shard.entries) {
+        if (options.supportedRoutesOnly) {
+          try { proxy.validateKey(key); } catch { continue; }
+        }
+        entries.set(key, value);
+      }
     }
   } catch (error) {
     storage.close?.();

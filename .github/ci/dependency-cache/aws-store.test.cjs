@@ -62,7 +62,7 @@ test('concurrent workers retain independent observed keys, coalesce GETs and cho
   const pub = await openPublisher({storage, proxy: olderOrigin});
   const byKey = new Map(pub.entries.map(e => [e.key, e]));
   assert.equal(byKey.get('maven/tag').accessed, 20);
-  assert.deepEqual(byKey.get('maven/b'), {key: 'maven/b', missing: true, digest: null, size: 0, type: '', accessed: 30});
+  assert.deepEqual(byKey.get('maven/b'), {key: 'maven/b', missing: true, digest: null, size: 0, type: '', accessed: 30, verifiedAt: 30});
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'test-dependency-read-'));
   t.after(() => fs.rm(dir, {recursive: true, force: true}));
   const dest = path.join(dir, 'blob');
@@ -110,4 +110,113 @@ test('main observations preserve access times, reuse verified mappings and rejec
   await assert.rejects(stale.importObservation({key: 'maven/a', missing: true, accessed: 275}), /no longer matches/);
   assert.equal((await stale.close()).length, 0);
   assert.equal((await openPublisher({storage, proxy: fetch})).entries[0].accessed, 200);
+});
+
+
+test('later main runs reuse digest-addressed OCI blobs and refresh tag-addressed manifests', async () => {
+  const {storage} = fixture();
+  const data = 'public registry manifest';
+  const digest = createHash('sha256').update(data).digest('hex');
+  const pinned = '/v2/dockerhub/library/hello-world/manifests/sha256:' + digest;
+  const tag = '/v2/dockerhub/library/hello-world/manifests/latest';
+  const first = await openRecorder({storage, proxy: origin(data)});
+  await Promise.all([first.resolve(pinned), first.resolve(tag)]);
+  await first.close();
+  const changed = origin('new public registry manifest');
+  const second = await openRecorder({storage, proxy: changed});
+  const get = storage.get;
+  storage.get = async (key, filename) => {
+    await fs.writeFile(filename, 'partial');
+    throw new Error('S3 stream interrupted');
+  };
+  await assert.rejects(second.resolve(pinned), /S3 stream interrupted/);
+  storage.get = get;
+  const cached = await second.resolve(pinned);
+  assert.equal(await fs.readFile(cached.path, 'utf8'), data);
+  assert.equal(changed.hits, 0);
+  const current = await second.resolve(tag);
+  assert.equal(await fs.readFile(current.path, 'utf8'), 'new public registry manifest');
+  assert.equal(changed.hits, 1);
+  await second.close();
+});
+
+test('native snapshots ignore newer routes without making them restorable or writable', async () => {
+  const {storage} = fixture();
+  const writer = await openRecorder({storage, proxy:origin('bytes')});
+  for (const key of ['/future/item', '/supported/item']) await writer.importObservation({key, accessed:Date.now()});
+  await writer.close();
+  const proxy = {validateKey(key) { if (key.startsWith('/future/')) throw Error('unsupported'); return key; }};
+  await assert.rejects(openPublisher({storage, proxy}), /unsupported/);
+  await assert.rejects(openRecorder({storage, proxy}), /unsupported/);
+  const snapshot = await openPublisher({storage, proxy, supportedRoutesOnly:true});
+  assert.deepEqual(snapshot.entries.map(row => row.key), ['/supported/item']);
+  await assert.rejects(snapshot.materialize({...snapshot.entries[0],key:'/future/item'}, '/unused'), /unpublished/);
+  await snapshot.close();
+});
+
+test('receipt import refreshes OCI tags while retaining digest checks for manifests and blobs', async () => {
+  const {storage} = fixture();
+  const recorder = await openRecorder({storage, proxy: origin('new manifest'), now: () => 100});
+  const observation = {digest: 'a'.repeat(64), accessed: 90};
+  const image = '/v2/gcr/amazon/aws-cli';
+  await recorder.importObservation({...observation, key: image + '/manifests/latest'});
+  await assert.rejects(
+    recorder.importObservation({...observation, key: image + '/manifests/sha256:' + observation.digest}),
+    /no longer matches/,
+  );
+  await assert.rejects(
+    recorder.importObservation({...observation, key: image + '/blobs/sha256:' + observation.digest}),
+    /no longer matches/,
+  );
+  await assert.rejects(
+    recorder.resolve(image + '/manifests/latest', observation),
+    /no longer matches/,
+  );
+  const [entry] = await recorder.close();
+  assert.equal(entry.digest, createHash('sha256').update('new manifest').digest('hex'));
+  assert.equal(entry.verifiedAt, 100);
+  assert.equal(entry.accessed, 90);
+});
+
+
+test('receipt import independently refreshes a changed package index and still verifies tarballs', async () => {
+  const {storage} = fixture();
+  const proxy = {...origin('new registry bytes'), isPackageIndex: require('./proxy.cjs').isPackageIndex};
+  const recorder = await openRecorder({storage, proxy, now: () => 100});
+  const observation = {digest: 'a'.repeat(64), accessed: 90};
+  await recorder.importObservation({...observation, key: '/npm/typescript'});
+  await assert.rejects(recorder.importObservation({...observation, key: '/npm/typescript/-/typescript-5.8.0.tgz'}), /no longer matches/);
+  const alpine = '/raw/alpine/v3.24/main/x86_64/';
+  await recorder.importObservation({...observation, key: alpine + 'APKINDEX.tar.gz'});
+  await assert.rejects(recorder.importObservation({...observation, key: alpine + 'busybox-1.37.0-r0.apk'}), /no longer matches/);
+  await recorder.importObservation({...observation, key: '/terraform-registry/aws/versions'});
+  await assert.rejects(recorder.importObservation({...observation, key: '/terraform-registry/aws/6.1.0/download/linux/amd64'}), /no longer matches/);
+  const entries = await recorder.close();
+  assert.equal(entries.length, 3);
+  for (const entry of entries) {
+    assert.equal(entry.digest, createHash('sha256').update('new registry bytes').digest('hex'));
+    assert.equal(entry.verifiedAt, 100);
+    assert.equal(entry.accessed, 90);
+  }
+});
+
+
+test('revalidating unchanged registry metadata updates freshness without uploading the blob again', async () => {
+  const {storage} = fixture();
+  const proxy = origin('index');
+  const key = '/npm/typescript';
+  const initial = await openRecorder({storage, proxy, now: () => 100});
+  const {digest} = await initial.resolve(key);
+  await initial.close();
+  const writes = [];
+  const next = await openRecorder({storage: {...storage, async put(...args) {
+    writes.push(args[0]);
+    return storage.put(...args);
+  }}, proxy, now: () => 400000});
+  await next.importObservation({key, digest, accessed: 390000});
+  const [entry] = await next.close();
+  assert.equal(proxy.hits, 2);
+  assert.equal(entry.verifiedAt, 400000);
+  assert.equal(writes.length, 1);
+  assert.match(writes[0], /\/catalog\//);
 });

@@ -873,6 +873,10 @@ include_ma_images=false
 
 cleanup_bootstrap_mirroring() {
   [[ "${BASH_SUBSHELL:-0}" -eq 0 ]] || return
+  if [[ -n ${CI_PACKAGE_WORKER_PID:-} ]]; then kill "$CI_PACKAGE_WORKER_PID" 2>/dev/null || true; fi
+  if [[ -n ${CI_PACKAGE_RECONNECT_PID:-} ]]; then kill "$CI_PACKAGE_RECONNECT_PID" 2>/dev/null || true; wait "$CI_PACKAGE_RECONNECT_PID" 2>/dev/null || true; fi
+  if [[ -n ${CI_PACKAGE_FORWARD_PID:-} ]]; then kill "$CI_PACKAGE_FORWARD_PID" 2>/dev/null || true; fi
+  if [[ -n ${CI_PACKAGE_FORWARD_LOG:-} ]]; then rm -f "$CI_PACKAGE_FORWARD_LOG"; fi
   if [[ -n "$mirror_pid" ]] && kill -0 "$mirror_pid" 2>/dev/null; then
     echo "Stopping in-flight ECR mirroring..." >&2
     kill "$mirror_pid" 2>/dev/null || true
@@ -2356,7 +2360,7 @@ if [[ "$build" == "true" && -z "$ma_images_source" ]]; then
   set_buildkit_node_class_helm_arg
   ensure_eks_buildkit_release
 
-  if builder_status=$(docker buildx inspect "$BUILDER_NAME" 2>/dev/null) \
+  if [[ "${CI_AWS_DOCKERFILE_NETWORK:-}" != none ]] && builder_status=$(docker buildx inspect "$BUILDER_NAME" 2>/dev/null) \
       && buildx_nodes_are_ready <<< "$builder_status"; then
     echo "Buildkit release reconciled and existing builder is healthy"
   else
@@ -2367,6 +2371,8 @@ if [[ "$build" == "true" && -z "$ma_images_source" ]]; then
     ensure_eks_buildx_builder
   fi
 
+  start_eks_package_relay || exit 1
+  restrict_eks_buildkit_egress || exit 1
   echo "Building images to MIGRATIONS_ECR_REGISTRY=$MIGRATIONS_ECR_REGISTRY"
   ecr_domain="${MIGRATIONS_ECR_REGISTRY%%/*}"
   echo "Logging in to ECR registry: $ecr_domain"

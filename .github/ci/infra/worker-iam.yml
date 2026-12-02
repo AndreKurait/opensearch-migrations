@@ -13,7 +13,9 @@ Statement:
   - Sid: BoundedClusterController
     Effect: Allow
     Action: ['iam:CreateRole', 'iam:PutRolePolicy', 'iam:DeleteRolePolicy', 'iam:AttachRolePolicy', 'iam:DetachRolePolicy', 'iam:DeleteRole']
-    Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/ci-*-EKSInfraMigrationsEKSClusterRole-*'
+    Resource:
+      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/ci-*-eks-control'
+      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/ci-*-EKSInfraMigrationsEKSC*-*'
     Condition: {ArnEquals: {'iam:PermissionsBoundary': !Ref ControlPlaneBoundary}}
   - Sid: InspectSandboxRoles
     Effect: Allow
@@ -38,7 +40,7 @@ Statement:
   - Sid: IdentifyAccessPrincipal
     Effect: Allow
     Action: iam:GetRole
-    Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/MigrationsGitHubWorker-${AWS::Region}'
+    Resource: [!Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/MigrationsGitHubWorker-${AWS::Region}', !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/MigrationsGitHubMainWorker-${AWS::Region}']
   - Sid: NamedSandboxStacks
     Effect: Allow
     Action: ['cloudformation:CreateStack', 'cloudformation:UpdateStack', 'cloudformation:DeleteStack', 'cloudformation:CreateChangeSet', 'cloudformation:ExecuteChangeSet', 'cloudformation:DeleteChangeSet', 'cloudformation:Describe*', 'cloudformation:GetTemplate*', 'cloudformation:ListStack*', 'cloudformation:TagResource', 'cloudformation:UntagResource']
@@ -51,6 +53,12 @@ Statement:
     Effect: Allow
     Action: lambda:InvokeFunction
     Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:migrations-ci-private-endpoint'
+  # AOSS checks collection and index entries in a data access policy separately.
+  - Sid: ServerlessIndexPolicies
+    Effect: Allow
+    Action: [aoss:CreateAccessPolicy, aoss:GetAccessPolicy, aoss:UpdateAccessPolicy, aoss:DeleteAccessPolicy]
+    Resource: '*'
+    Condition: {StringLike: {'aoss:index': 'ci-*/*'}, StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}}
   - Sid: DiscoverSandboxResources
     Effect: Allow
     Action: ['cloudformation:ListStacks', 'cloudformation:ListExports', 'cloudformation:ValidateTemplate', 'ecr:DescribeRepositories', 'elasticloadbalancing:DescribeLoadBalancers', 'elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTags', 'elasticloadbalancing:DescribeListeners', 'tag:GetResources']
@@ -110,6 +118,15 @@ Statement:
     Effect: Allow
     Action: lambda:InvokeFunction
     Resource: !GetAtt TagOracle.Arn
+  - Sid: ListPublicDependencyCatalog
+    Effect: Allow
+    Action: s3:ListBucket
+    Resource: !GetAtt Artifacts.Arn
+    Condition: {StringEquals: {'s3:prefix': [dependency-cache/v1/catalog/, gradle-outputs/v1/]}}
+  - Sid: ReadPublishedDependencies
+    Effect: Allow
+    Action: s3:GetObject
+    Resource: [!Sub '${Artifacts.Arn}/dependency-cache/v1/catalog/*', !Sub '${Artifacts.Arn}/dependency-cache/v1/blobs/*', !Sub '${Artifacts.Arn}/gradle-outputs/v1/*']
   - Sid: ReadOperatorRecovery
     Effect: Allow
     Action: s3:GetObject
@@ -124,3 +141,7 @@ Statement:
   - Effect: Allow
     Action: ['s3:GetBucketAcl', 's3:GetBucketLocation']
     Resource: !GetAtt Artifacts.Arn
+  - Sid: ImportTrustedBuildKitLayers
+    Effect: Allow
+    Action: ['ecr:BatchCheckLayerAvailability', 'ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer']
+    Resource: !GetAtt BuildKitCache.Arn

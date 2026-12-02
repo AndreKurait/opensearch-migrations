@@ -37,6 +37,10 @@ def render():
     resources = template['Resources']
     workloads = resources['SandboxBoundary']['Properties']['PolicyDocument']['Statement']
     control_plane = resources['ControlPlaneBoundary']['Properties']['PolicyDocument']['Statement']
+    # Restore the existing fixture grants when the snapshot suites are re-enabled.
+    workloads[:] = [
+        statement for statement in workloads if statement.get('Sid') not in {'FixtureIndex', 'FixtureObjects'}
+    ]
     for statement in workloads:
         if statement.get('Sid') in {'DiscoverRegionalInfrastructure', 'TagAtCreation', 'UseSandboxNetwork',
                                     'UseImages', 'AutoModeCreate', 'AutoModeManage', 'EksManagedSecurityGroup',
@@ -56,6 +60,11 @@ def recovery_archive():
     paths.extend(repo / 'libraries/testAutomation' / name for name in ('Pipfile', 'Pipfile.lock'))
     paths.extend(sorted((repo / 'libraries/testAutomation/testAutomation').glob('*.py')))
     paths.append(repo / 'deployment/k8s/installK6Chart.sh')
+    paths.append(ROOT / 'native-oci.cjs')
+    cache = repo / '.github/ci/dependency-cache'
+    for directory in (cache, cache / 'openartifact'):
+        paths.extend(sorted(path for path in directory.glob('*.cjs') if not path.name.endswith('.test.cjs')))
+    paths.extend([cache / 'helm-charts.json', cache / 'openartifact/images.json'])
     output = io.BytesIO()
     with gzip.GzipFile(fileobj=output, mode='wb', mtime=0) as zipped, tarfile.open(fileobj=zipped, mode='w') as tar:
         for path in paths:
@@ -89,7 +98,7 @@ def publish_recovery(aws, bucket, digest, archive):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile')
-    parser.add_argument('--region', default='us-west-2')
+    parser.add_argument('--region', default='us-west-2', choices=('us-west-2', 'ca-central-1'))
     parser.add_argument('--expected-account', default=os.environ.get('AWS_CI_ACCOUNT_ID'),
                         help='Expected sandbox account number. Defaults to AWS_CI_ACCOUNT_ID.')
     parser.add_argument('--worker-limit', type=int, default=12, help='CodeBuild project concurrency limit')
@@ -105,8 +114,8 @@ def main():
         return json.loads(subprocess.check_output([*aws, *arguments, '--output', 'json']))
 
     account = call('sts', 'get-caller-identity')['Account']
-    if not args.expected_account or account != args.expected_account or args.region != 'us-west-2':
-        parser.error('Select the expected sandbox account with --expected-account and the us-west-2 region')
+    if not args.expected_account or account != args.expected_account:
+        parser.error('Select the expected sandbox account with --expected-account')
     issuer = 'token.actions.githubusercontent.com'
     arn = f'arn:aws:iam::{account}:oidc-provider/{issuer}'
     providers = call('iam', 'list-open-id-connect-providers')['OpenIDConnectProviderList']

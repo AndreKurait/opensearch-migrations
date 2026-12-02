@@ -168,6 +168,10 @@ ensure_eks_buildx_builder() {
     --driver-opt="limits.memory=${BUILDKIT_LIMITS_MEMORY:-16Gi}"
   )
 
+  if [[ "${CI_AWS_DOCKERFILE_NETWORK:-}" == none ]]; then
+    BUILDKIT_RESOURCE_OPTS+=(--buildkitd-flags=--oci-worker-net=bridge)
+  fi
+
   KUBECONFIG="${builder_kubeconfig}" docker buildx create \
     --name="${builder_name}" \
     --driver=kubernetes \
@@ -261,4 +265,102 @@ setup_build_backend() {
   export BUILDKIT_NAMESPACE="${BUILDKIT_NAMESPACE:-buildkit}"
   ensure_eks_buildkit_release
   ensure_eks_buildx_builder
+}
+
+# Install the packet filter before the BuildKit daemon starts. Init containers run
+# again on replacement pods, sharing the daemon's network namespace. Keeping the
+# default Dockerfile network mode preserves cache keys from the recording build.
+restrict_eks_buildkit_egress() {
+  [[ "${CI_AWS_DOCKERFILE_NETWORK:-}" == none ]] || return 0
+  local namespace=${BUILDKIT_NAMESPACE:-buildkit} name deployment image patch
+  local -a kube=(kubectl "${CONTEXT_ARGS[@]}" -n "$namespace")
+  local rules='set -eu
+    iptables -t raw -I PREROUTING -i buildkit0 -j DROP
+    iptables -t raw -C PREROUTING -i buildkit0 -j DROP
+    if test -e /proc/net/if_inet6; then
+      ip6tables -t raw -I PREROUTING -i buildkit0 -j DROP
+      ip6tables -t raw -C PREROUTING -i buildkit0 -j DROP
+    fi'
+  if [[ -n ${CI_BUILDKIT_PACKAGE_ENDPOINT:-} ]]; then
+    [[ $CI_BUILDKIT_PACKAGE_ENDPOINT =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}:8080$ ]] || return 1
+    rules+=$'\n'"iptables -t raw -I PREROUTING -i buildkit0 -p tcp -d ${CI_BUILDKIT_PACKAGE_ENDPOINT%:*}/32 --dport 8080 -j ACCEPT"
+  fi
+  for name in builder-amd64 builder-arm64; do
+    deployment=$("${kube[@]}" get deployment "$name" -o json)
+    jq -e '.spec.template.spec.containers[] | select(.name == "buildkitd") | .args | index("--oci-worker-net=bridge") != null' <<<"$deployment" >/dev/null || return 1
+    image=$(jq -er '.spec.template.spec.containers[] | select(.name == "buildkitd") | .image' <<<"$deployment")
+    patch=$(jq -nc --arg image "$image" --arg rules "$rules" '{spec:{template:{spec:{initContainers:[{name:"block-build-step-egress",image:$image,command:["/bin/sh","-ec",$rules],securityContext:{privileged:true}}]}}}}')
+    "${kube[@]}" patch deployment "$name" --type=strategic --patch "$patch" >/dev/null || return 1
+    "${kube[@]}" rollout status deployment/"$name" --timeout=10m || return 1
+  done
+}
+
+start_eks_package_relay() {
+  [[ -n ${CI_DEPENDENCY_PROXY_URL:-} && -n ${CODEBUILD_BUILD_ID:-} ]] || return 0
+  export CI_EKS_PACKAGE_BRIDGE="${CI_EKS_PACKAGE_BRIDGE:-${CI_DEPENDENCY_REGISTRY_ENDPOINT:?Missing worker package bridge}}"
+  local namespace=${BUILDKIT_NAMESPACE:-buildkit} name=ci-package-relay
+  local -a kube=(kubectl "${CONTEXT_ARGS[@]}" -n "$namespace")
+  local source="$base_dir/buildImages/backends/eksPackageRelay.py" image service_ip selectors port i
+  image="${ECR_HOST:?}/$(mirror_ecr_repo_name mirror.gcr.io/library/amazoncorretto):21-al2023-headless"
+  service_ip=$(kubectl "${CONTEXT_ARGS[@]}" -n default get svc kubernetes -o jsonpath='{.spec.clusterIP}')
+  service_ip="${service_ip%.*}.9"
+  selectors=$("${kube[@]}" get deployment builder-amd64 builder-arm64 -o json | jq -ce '[.items[].spec.selector | {podSelector:.}] | select(length==2)')
+  "${kube[@]}" create configmap "$name" --from-file="relay.py=$source" --dry-run=client -o yaml | "${kube[@]}" apply -f - || return 1
+  jq -n --argjson from "$selectors" --arg ip "$service_ip" --arg image "$image" --arg name "$name" '
+    {app:$name} as $labels | {name:$name} as $meta | {kind:"List",apiVersion:"v1",items:[
+      {apiVersion:"networking.k8s.io/v1",kind:"NetworkPolicy",metadata:$meta,spec:{podSelector:{matchLabels:$labels},policyTypes:["Ingress","Egress"],egress:[],ingress:[{from:$from,ports:[{port:8080,protocol:"TCP"}]}]}},
+      {apiVersion:"v1",kind:"Service",metadata:$meta,spec:{selector:$labels,clusterIP:$ip,ports:[{port:8080}]}},
+      {apiVersion:"apps/v1",kind:"Deployment",metadata:$meta,spec:{replicas:1,selector:{matchLabels:$labels},template:{metadata:{labels:$labels},spec:{automountServiceAccountToken:false,volumes:[{name:"code",configMap:{name:$name}}],containers:[{name:"relay",image:$image,command:["/usr/bin/python3","/app/relay.py","pod","8080","8081"],readinessProbe:{tcpSocket:{port:8080},periodSeconds:1},volumeMounts:[{name:"code",mountPath:"/app",readOnly:true}],securityContext:{runAsUser:65534,allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}}}]}' | "${kube[@]}" apply -f - || return 1
+  "${kube[@]}" rollout status deployment/"$name" --timeout=5m || return 1
+  CI_PACKAGE_FORWARD_LOG=$(mktemp)
+  # A new EKS node can report its pod ready before the API server can open a kubelet tunnel.
+  local deadline=$((SECONDS + 180))
+  while ((SECONDS < deadline)); do
+    "${kube[@]}" port-forward "deployment/$name" :8081 --address 127.0.0.1 >"$CI_PACKAGE_FORWARD_LOG" 2>&1 &
+    CI_PACKAGE_FORWARD_PID=$!
+    for ((i=0; i<100; i++)); do
+      port=$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) -> .*/\1/p' "$CI_PACKAGE_FORWARD_LOG")
+      [[ -z $port ]] || break
+      kill -0 "$CI_PACKAGE_FORWARD_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ -z $port ]] || break
+    kill "$CI_PACKAGE_FORWARD_PID" 2>/dev/null || true
+    wait "$CI_PACKAGE_FORWARD_PID" 2>/dev/null || true
+    unset CI_PACKAGE_FORWARD_PID
+    cat "$CI_PACKAGE_FORWARD_LOG" >&2
+    sleep 3
+  done
+  [[ -n $port ]] || return 1
+  # Keep the worker's selected loopback port stable if the API server drops an established tunnel.
+  (
+    forward_pid=
+    trap 'if [[ -n $forward_pid ]]; then kill "$forward_pid" 2>/dev/null || true; fi; exit 0' TERM INT
+    while kill -0 "$CI_PACKAGE_FORWARD_PID" 2>/dev/null; do sleep 1; done
+    while true; do
+      echo "Reconnecting EKS package relay on port $port" >&2
+      "${kube[@]}" port-forward "deployment/$name" "$port:8081" --address 127.0.0.1 >"$CI_PACKAGE_FORWARD_LOG" 2>&1 &
+      forward_pid=$!
+      wait "$forward_pid" || true
+      forward_pid=
+      cat "$CI_PACKAGE_FORWARD_LOG" >&2
+      sleep 2
+    done
+  ) &
+  CI_PACKAGE_RECONNECT_PID=$!
+  python3 "$source" worker "$port" &
+  CI_PACKAGE_WORKER_PID=$!
+  local builder
+  for builder in builder-amd64 builder-arm64; do
+    deadline=$((SECONDS + 120))
+    until "${kube[@]}" --request-timeout=8s exec "deployment/$builder" -- \
+      wget -T 3 -O /dev/null "http://$service_ip:8080/healthz"; do
+      if ((SECONDS >= deadline)); then
+        echo "$builder cannot reach the package relay at $service_ip:8080" >&2
+        return 1
+      fi
+      sleep 2
+    done
+  done
+  export CI_BUILDKIT_PACKAGE_ENDPOINT="$service_ip:8080"
 }

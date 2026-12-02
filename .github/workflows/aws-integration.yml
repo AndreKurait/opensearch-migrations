@@ -1,8 +1,11 @@
 name: AWS integration tests
-run-name: AWS tests · ${{ github.event_name == 'issue_comment' && format('PR {0}', github.event.issue.number) || github.event.schedule || inputs.suite || github.ref_name }}
+run-name: AWS tests · ${{ (github.event.issue.number || github.event.pull_request.number) && format('PR {0}', github.event.issue.number || github.event.pull_request.number) || github.event.workflow_run.display_title || github.event.schedule || inputs.suite || github.ref_name }}
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [AWS PR label signal]
+    types: [completed]
   issue_comment:
     types: [created]
   schedule:
@@ -24,20 +27,31 @@ on:
       sha:
         type: string
         description: Full reviewed PR head SHA
+      cache-only:
+        type: boolean
+        default: false
+        description: Require cached dependencies on every selected AWS worker
       parameters:
         type: string
         description: Optional single-suite JSON parameters (see TESTING.md)
         default: '{}'
+# Keep the running main matrix and the newest pending push. PRs, manual runs and
+# schedules have distinct groups so every requested suite keeps its place.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'aws-main-push-matrix' || format('aws-integration-run-{0}', github.run_id) }}
+  cancel-in-progress: false
 permissions: {}
 jobs:
   select:
     concurrency:
-      group: aws-integration-pr-status
+      group: ${{ (github.event.issue.number || github.event.pull_request.number || inputs.pr) && format('aws-pr-{0}-status', github.event.issue.number || github.event.pull_request.number || inputs.pr) || format('aws-select-{0}', github.run_id) }}
       queue: max
     if: >-
       github.ref == 'refs/heads/main' &&
       (vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' ||
       (github.event_name != 'push' && github.event_name != 'schedule')) &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')) &&
       (github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/aws-test ')))
     environment:
@@ -46,9 +60,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       statuses: write
+      checks: write
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       ref: ${{ steps.plan.outputs.ref }}
@@ -56,7 +72,35 @@ jobs:
       release: ${{ steps.plan.outputs.release }}
       pr: ${{ steps.plan.outputs.pr }}
       parameters: ${{ steps.plan.outputs.parameters }}
+      live-checks: ${{ steps.live.outputs.checks }}
     steps:
+      # BEGIN generated network guard
+      - &network_1
+        name: Restrict runner and container egress
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: block
+          disable-telemetry: true
+          allowed-endpoints: >-
+            api.github.com:443 github.com:443 raw.githubusercontent.com:443
+      - &enforce_unprivileged
+        name: Enforce Linux network policy before candidate checkout
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/linux_guard.py"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py" -o "$guard"
+          expected=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
+          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
+          sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
+          /usr/bin/python3 "$guard" probe
+          sudo /usr/bin/python3 "$guard" lock-down
+          if sudo -n true >/dev/null 2>&1 || docker info >/dev/null 2>&1; then exit 1; fi
+      # END generated network guard
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
@@ -68,12 +112,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/controller/plan.py
       - name: Save the approved PR status plan
-        if: steps.plan.outputs.pr != ''
+        if: steps.plan.outputs.pr != '' && steps.plan.outputs.matrix != '[]'
         env:
           SHA: ${{ steps.plan.outputs.sha }}
           MATRIX: ${{ steps.plan.outputs.matrix }}
+          PR: ${{ steps.plan.outputs.pr }}
         run: python3 .github/ci/controller/status.py plan
-      - if: steps.plan.outputs.pr != ''
+      - if: steps.plan.outputs.pr != '' && steps.plan.outputs.matrix != '[]'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: aws-approved-plan-${{ github.run_id }}-${{ github.run_attempt }}
@@ -81,12 +126,24 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Link the queued suites to the approved PR commit
-        if: steps.plan.outputs.pr != ''
+        if: steps.plan.outputs.pr != '' && steps.plan.outputs.matrix != '[]'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/controller/status.py pending
+      - name: Create the live suite checks
+        id: live
+        if: steps.plan.outputs.matrix != '[]'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.plan.outputs.sha }}
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+          PARALLEL: ${{ steps.plan.outputs.live_parallel }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+        run: python3 .github/ci/controller/live.py
   test:
     needs: select
+    if: needs.select.outputs.matrix != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -97,10 +154,12 @@ jobs:
       id-token: write
       statuses: write
       actions: write
-    uses: ./.github/workflows/aws-suite.yml
+      checks: write
+    uses: ./.github/workflows/aws-suite-publication.yml
     secrets:
       AWS_CI_CONFIG: ${{ secrets.AWS_CI_CONFIG }}
     with:
+      live-checks: ${{ needs.select.outputs.live-checks }}
       sha: ${{ needs.select.outputs.sha }}
       ref: ${{ needs.select.outputs.ref }}
       pr: ${{ needs.select.outputs.pr }}
@@ -108,3 +167,34 @@ jobs:
       lane: ${{ matrix.lane }}
       parameters: ${{ needs.select.outputs.parameters }}
       release: ${{ needs.select.outputs.release }}
+  overview:
+    name: AWS test overview
+    needs: [select, test]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.matrix != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions: {contents: read, actions: read, checks: write}
+    steps:
+      # BEGIN generated network guard
+      - *network_1
+      - *enforce_unprivileged
+      # END generated network guard
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
+      - name: Reconcile test, cache and cleanup evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.select.outputs.matrix }}
+          SHA: ${{ needs.select.outputs.sha }}
+          CONTROLLER_SHA: ${{ github.workflow_sha }}
+          LIVE_CHECKS: ${{ needs.select.outputs.live-checks }}
+          RELEASE: ${{ needs.select.outputs.release }}
+        run: python3 .github/ci/controller/overview.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: aws-overview-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aws-overview/
+          if-no-files-found: error
+          retention-days: 30
