@@ -3,7 +3,8 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
-const {mkdtemp, readFile, writeFile, rm, stat} = require('node:fs/promises');
+const {mkdtemp, readFile, writeFile, rm, stat, open} = require('node:fs/promises');
+const {Readable} = require('node:stream');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
@@ -36,6 +37,79 @@ function get(base, key, method = 'GET', headers = {}) {
     }).on('error', reject).end();
   });
 }
+
+test('a client closing a verified response is reported separately from a cache failure', async t => {
+  const dir = await scratch(t);
+  const bytes = Buffer.alloc(8 * 1024 * 1024, 42);
+  const file = path.join(dir, 'bytes');
+  await writeFile(file, bytes);
+  const previous = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  });
+  const warnings = [], notices = [];
+  t.mock.method(console, 'warn', line => warnings.push(String(line)));
+  t.mock.method(console, 'info', line => notices.push(String(line)));
+  const proxy = await startProxy({resolve: async () => ({
+    path: file, type: 'application/octet-stream', size: bytes.length, digest: hash(bytes),
+  })});
+  t.after(proxy.close);
+  const key = '/maven/example/demo/1.0/demo-1.0.jar';
+  await new Promise((resolve, reject) => {
+    http.get(proxy.url + key, res => {
+      res.once('data', () => res.destroy());
+      res.once('close', resolve);
+    }).once('error', reject);
+  });
+  for (let i = 0; i < 100 && !notices.length && !warnings.length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(warnings, []);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^Dependency client disconnected /);
+  const retry = await get(proxy.url, key);
+  assert.equal(retry.status, 200);
+  assert.equal(hash(retry.body), hash(bytes));
+});
+
+test('file errors and premature source closure remain cache failures', async t => {
+  for (const code of ['EIO', undefined]) {
+    await t.test(code || 'premature source close', async t => {
+      const dir = await scratch(t);
+      const file = path.join(dir, 'bytes');
+      await writeFile(file, 'verified');
+      const handle = await open(file, 'r');
+      const prototype = Object.getPrototypeOf(handle);
+      await handle.close();
+      const previous = process.env.GITHUB_ACTIONS;
+      process.env.GITHUB_ACTIONS = 'true';
+      t.after(() => {
+        if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+        else process.env.GITHUB_ACTIONS = previous;
+      });
+      const warnings = [], notices = [];
+      t.mock.method(console, 'warn', line => warnings.push(String(line)));
+      t.mock.method(console, 'info', line => notices.push(String(line)));
+      t.mock.method(prototype, 'createReadStream', () => new Readable({
+        read() { this.destroy(code ? Object.assign(new Error('read failed'), {code}) : undefined); },
+      }));
+      const proxy = await startProxy({resolve: async () => ({
+        path: file, type: 'application/octet-stream', size: 8, digest: hash('verified'),
+      })});
+      t.after(proxy.close);
+      await assert.rejects(get(proxy.url, '/maven/example/demo/1.0/demo-1.0.jar'));
+      for (let i = 0; i < 100 && !warnings.length; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.deepEqual(notices, []);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /^Dependency request failed /);
+      assert.match(warnings[0], new RegExp(`"code":"${code || 'ERR_STREAM_PREMATURE_CLOSE'}"`));
+    });
+  }
+});
 
 test('Terraform registry requests fetch metadata without downloading provider archives', async t => {
   const dir = await scratch(t);
