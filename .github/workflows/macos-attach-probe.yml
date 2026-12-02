@@ -1,6 +1,7 @@
 name: Probe macOS JVM attach
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/probe-macos-attach]
 permissions: {contents: read}
 jobs:
   probe:
