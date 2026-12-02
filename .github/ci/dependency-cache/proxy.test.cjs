@@ -111,6 +111,44 @@ test('file errors and premature source closure remain cache failures', async t =
   }
 });
 
+test('a client disconnecting during cache resolution never starts a response stream', async t => {
+  const dir = await scratch(t);
+  const file = path.join(dir, 'bytes');
+  await writeFile(file, 'verified');
+  const previous = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  });
+  const warnings = [], notices = [];
+  t.mock.method(console, 'warn', line => warnings.push(String(line)));
+  t.mock.method(console, 'info', line => notices.push(String(line)));
+  let release, started;
+  const entered = new Promise(resolve => { started = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const proxy = await startProxy({resolve: async () => {
+    started();
+    await pending;
+    return {path: file, type: 'application/octet-stream', size: 8, digest: hash('verified')};
+  }});
+  t.after(proxy.close);
+  const request = http.get(proxy.url + '/maven/example/demo/1.0/demo-1.0.jar');
+  request.on('error', () => {});
+  await entered;
+  await new Promise(resolve => {
+    request.once('close', resolve);
+    request.destroy();
+  });
+  // Let the server observe the peer close while the cache operation is still pending.
+  await new Promise(resolve => setTimeout(resolve, 25));
+  release();
+  for (let i = 0; i < 100 && !notices.length && !warnings.length; i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(warnings, []);
+  assert.equal(notices.length, 1);
+});
+
 test('Terraform registry requests fetch metadata without downloading provider archives', async t => {
   const dir = await scratch(t);
   const calls = mockFetch(t, [new Response('{}'), new Response('{}')]);

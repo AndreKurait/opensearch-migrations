@@ -28,7 +28,10 @@ async function requestGitHub(url, phase, {method = 'GET', body, headers, signal}
         req.once('error', error => { clearTimeout(timer); reject(error); });
         req.end(body);
       });
-      return new Response(Readable.toWeb(response), {status: response.statusCode});
+      return new Response(Readable.toWeb(response), {
+        status: response.statusCode,
+        headers: response.headers,
+      });
     } catch (error) {
       if (offset === addresses.length - 1 || !['ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','ECONNRESET'].includes(error.code)) throw error;
     }

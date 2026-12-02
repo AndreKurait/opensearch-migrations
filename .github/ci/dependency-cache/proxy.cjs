@@ -517,6 +517,14 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
             verified.set(item.path, identity);
           }
         }
+        // Resolution and file verification can outlive the requesting client.
+        // Its close event has already fired, so the pipeline listeners below
+        // cannot identify that cancellation after the fact.
+        if (res.destroyed) {
+          if (process.env.GITHUB_ACTIONS === 'true' || process.env.CODEBUILD_BUILD_ID)
+            console.info(`Dependency client disconnected ${JSON.stringify({key: resource, stage})}`);
+          return;
+        }
         const etag = `"${digest}"`;
         res.setHeader('etag', etag);
         res.setHeader('accept-ranges', 'bytes');
