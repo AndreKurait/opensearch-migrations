@@ -52,8 +52,22 @@ spec:
               for attempt in 1 2 3 4 5 6 7 8 9 10; do
                 if timeout 30s az storage container create --name "$CONTAINER_NAME" --connection-string "$CONN" -o json; then
                   exit 0
+                else
+                  status=$?
                 fi
-                echo "Azurite not ready (attempt $attempt/10); retrying in 5 seconds"
+                echo "Azurite not ready (attempt $attempt/10, CLI exit $status); retrying in 5 seconds"
+                # Distinguish CLI startup stalls from cluster DNS and service routing failures.
+                # Never print the connection string or account key in diagnostics.
+                timeout 10s python3 -u -c '
+              import os, socket
+              from urllib.parse import urlsplit
+              endpoint = urlsplit(os.environ["BLOB_ENDPOINT"])
+              print("Azurite DNS probe:", endpoint.hostname, flush=True)
+              print(socket.getaddrinfo(endpoint.hostname, endpoint.port, type=socket.SOCK_STREAM), flush=True)
+              connection = socket.create_connection((endpoint.hostname, endpoint.port), timeout=3)
+              connection.close()
+              print("Azurite TCP probe succeeded", flush=True)
+              ' || true
                 sleep 5
               done
               exit 1
