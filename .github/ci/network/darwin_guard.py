@@ -252,6 +252,12 @@ def seatbelt(temp, java, port, ipc):
             # Gradle 8 requests an ephemeral UDP port for its file-lock service. Seatbelt expresses
             # the resulting unknown port as '*'. Sending and receiving remain separate operations.
             '(allow network-bind (local udp "*:*"))',
+            # JVM agents attach through a Unix domain socket in java.io.tmpdir. Keep the socket
+            # inside the job's temporary directory while allowing the target and attaching JVMs
+            # to bind, listen, and connect to it.
+            f'(allow network-bind (local unix-socket (subpath {quote(temp)})))',
+            f'(allow network-inbound (local unix-socket (subpath {quote(temp)})))',
+            f'(allow network-outbound (remote unix-socket (subpath {quote(temp)})))',
             '(deny process-exec (literal "/usr/bin/sudo") (literal "/usr/bin/su"))',
         ]
     )
