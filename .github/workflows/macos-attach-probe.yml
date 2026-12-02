@@ -6,7 +6,7 @@ permissions: {contents: read}
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -21,7 +21,10 @@ jobs:
           python3 - <<'PY'
           import contextlib
           import importlib.util
+          import os
           import tempfile
+          import threading
+          import time
           from pathlib import Path
 
           spec = importlib.util.spec_from_file_location('guard', '.github/ci/network/darwin_guard.py')
@@ -31,9 +34,28 @@ jobs:
           @contextlib.contextmanager
           def preserve_logs(prefix):
               directory = tempfile.mkdtemp(prefix=prefix, dir='/private/tmp')
+              stop = threading.Event()
+
+              def monitor():
+                  while not stop.wait(60):
+                      stamp = time.strftime('%H:%M:%S')
+                      logs = Path(directory) / 'home' / '.npm' / '_logs'
+                      if logs.exists():
+                          for log in sorted(logs.glob('*')):
+                              text = log.read_text(errors='replace')
+                              print(f'===== {stamp} {log.name} ({len(text)} bytes) =====', flush=True)
+                              print(text[-3000:], flush=True)
+                      reports = list(Path(os.environ.get('RUNNER_TEMP', '/tmp')).glob('dependency-proxy-*/origin-requests.jsonl'))
+                      for report in reports:
+                          with report.open() as stream:
+                              print(f'===== {stamp} upstream requests: {sum(1 for _ in stream)} =====', flush=True)
+
+              thread = threading.Thread(target=monitor, daemon=True)
+              thread.start()
               try:
                   yield directory
               finally:
+                  stop.set()
                   logs = Path(directory) / 'home' / '.npm' / '_logs'
                   if logs.exists():
                       for log in sorted(logs.glob('*')):
