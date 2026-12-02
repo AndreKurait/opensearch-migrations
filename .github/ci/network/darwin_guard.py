@@ -322,6 +322,11 @@ def build(ipc, command_line=None):
             'CI': 'true',
             'GRADLE_USER_HOME': str(home / 'gradle'),
             'MAVEN_REPOSITORY_URL': f'{proxy.geturl().rstrip("/")}/maven/',
+            # The guest environment is intentionally minimal. Route npm through the same
+            # loopback dependency broker instead of letting it attempt direct registry access.
+            'npm_config_registry': f'{proxy.geturl().rstrip("/")}/npm/',
+            'npm_config_audit': 'false',
+            'npm_config_update_notifier': 'false',
             'CI_DEPENDENCY_PROXY_URL': proxy.geturl(),
             'CI_DEPENDENCY_GRADLE_WRAPPER_JAR': str(wrapper / 'gradle-wrapper.jar'),
             'OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED': '',
