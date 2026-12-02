@@ -114,10 +114,51 @@ test('corrupt restores expose no bytes, permit retry and never hydrate on HEAD',
     materialize: async (_, dst) => fs.writeFile(dst, ++calls === 1 ? 'evil' : bytes),
   });
   assert.equal((await send('GET', key, {headers: {range: 'bytes=0-0'}})).status, 502);
+  assert.equal(adapter.metrics.clientDisconnects, 0);
+  assert.equal(Object.values(adapter.metrics.errors).reduce((a, b) => a + b, 0), 1);
   assert.equal(adapter.metrics.localBytes, 0);
   assert.equal((await send('HEAD', key)).status, 200);
   assert.equal(calls, 1);
   assert.equal(await (await send('GET', key)).text(), 'good');
+});
+test('an early reader disconnect is counted separately and leaves the verified object readable', async () => {
+  const bytes = Buffer.alloc(16 * 1024 * 1024, 42);
+  const digest = sum(bytes);
+  const key = blobKey(digest);
+  const {send, adapter} = await setup({
+    entries: [{key: 'fixture', size: bytes.length, digest}],
+    materialize: async (_, dst) => fs.writeFile(dst, bytes),
+  });
+  const response = await send('GET', key);
+  const reader = response.body.getReader();
+  assert.equal((await reader.read()).done, false);
+  await reader.cancel();
+  for (let i = 0; i < 100 && !adapter.metrics.clientDisconnects; i++) await sleep(10);
+  assert.equal(adapter.metrics.clientDisconnects, 1);
+  assert.deepEqual(adapter.metrics.errors, {});
+  assert.deepEqual(adapter.metrics.internalErrors, {});
+  assert.equal(adapter.metrics.restores, 1);
+  assert.equal(sum(Buffer.from(await (await send('GET', key)).arrayBuffer())), digest);
+  assert.equal(adapter.metrics.restores, 1);
+});
+test('a local file read failure remains a storage error', async () => {
+  const bytes = Buffer.from('verified content');
+  const digest = sum(bytes);
+  let file;
+  const {send, adapter} = await setup({
+    entries: [{key: 'fixture', size: bytes.length, digest}],
+    materialize: async (_, dst) => {
+      file = dst;
+      await fs.writeFile(dst, bytes);
+    },
+  });
+  const key = blobKey(digest);
+  assert.equal(await (await send('GET', key)).text(), bytes.toString());
+  await fs.unlink(file);
+  await assert.rejects(async () => (await send('GET', key)).arrayBuffer());
+  assert.equal(adapter.metrics.clientDisconnects, 0);
+  assert.equal(adapter.metrics.errors.InternalError, 1);
+  assert.equal(adapter.metrics.internalErrors['response-stream/ENOENT'], 1);
 });
 test('local staging, copy conditions and deletion are isolated from future jobs', async () => {
   const {send} = await setup();

@@ -72,7 +72,9 @@ async function startAdapter(options = {}) {
   const store = await openStorage(options);
   let active = 0;
   const count = {};
-  const metrics = Object.assign(store.metrics, {operations: count, errors: {}, internalErrors: {}});
+  const metrics = Object.assign(store.metrics, {
+    operations: count, errors: {}, internalErrors: {}, clientDisconnects: 0,
+  });
   const op = (name) => {
     count[name] = (count[name] || 0) + 1;
   };
@@ -230,7 +232,18 @@ async function startAdapter(options = {}) {
     metrics.gets++;
     const file = await store.get(key);
     res.writeHead(requested ? 206 : 200, headers);
-    await pipeline(createReadStream(file.path, requested || {}), res);
+    try {
+      await pipeline(createReadStream(file.path, requested || {}), res);
+    } catch (error) {
+      // A reader can stop a verified download early (for example after reading a range).
+      // Keep peer cancellations visible without reporting them as storage failures.
+      // File/restore errors have their own codes and still reach the error handler.
+      if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' && res.destroyed && !res.writableFinished) {
+        metrics.clientDisconnects++;
+        return;
+      }
+      throw error;
+    }
     metrics.bytesServed += size;
   }
   const server = http.createServer({maxHeaderSize: 32768}, (req, res) => {
