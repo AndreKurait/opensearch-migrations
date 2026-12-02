@@ -74,6 +74,12 @@ class ApprovalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.select()
 
+    def test_full_matrix_label_selects_all_enabled_suites(self):
+        self.pr['labels'] = [{'name': 'run-all-aws-tests'}]
+        result = self.select()
+        expected = [suite for suite in plan.ALL if suite not in plan.DISABLED_SUITES]
+        self.assertEqual(json.loads(result['matrix']), expected)
+
     def test_change_to_issue_as_user_or_non_main_base_cannot_authorize(self):
         for field, value in [('state', 'closed'), ('base', {'repo': {'full_name': REPO}, 'ref': 'other'}),
                              ('base', {'repo': {'full_name': 'someone/else'}, 'ref': 'main'})]:
