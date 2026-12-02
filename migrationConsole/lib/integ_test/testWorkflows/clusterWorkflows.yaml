@@ -303,9 +303,17 @@ spec:
                   initContainers:
                     - name: install-s3-plugin
                       image: {{inputs.parameters.image-registry-prefix}}migrations/custom-elasticsearch:2.4.6
+                      env:
+                        - name: DEPENDENCY_MIRROR
+                          value: "${DEPENDENCY_MIRROR:-}"
                       command: ["sh","-c"]
                       args:
-                        - /usr/share/elasticsearch/bin/plugin install cloud-aws
+                        - |
+                          plugin=cloud-aws
+                          if [ -n "\${DEPENDENCY_MIRROR:-}" ]; then
+                            plugin="\${DEPENDENCY_MIRROR}/raw/elastic-legacy/elasticsearch/release/org/elasticsearch/plugin/cloud-aws/2.4.6/cloud-aws-2.4.6.zip"
+                          fi
+                          /usr/share/elasticsearch/bin/plugin install "\$plugin"
                       volumeMounts:
                         - name: plugins
                           mountPath: /usr/share/elasticsearch/plugins
