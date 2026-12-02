@@ -57,6 +57,7 @@
       "us-east1-docker.pkg.dev:443",
       "us-east4-docker.pkg.dev:443",
       "us-east5-docker.pkg.dev:443",
+      "us-south1-docker.pkg.dev:443",
       "mirror.gcr.io:443",
       "storage.googleapis.com:443"
     ],
