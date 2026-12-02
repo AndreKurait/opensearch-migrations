@@ -327,6 +327,9 @@ def build(ipc, command_line=None):
             'npm_config_registry': f'{proxy.geturl().rstrip("/")}/npm/',
             'npm_config_audit': 'false',
             'npm_config_update_notifier': 'false',
+            # /usr/bin/python3 is an xcrun shim. Use the Command Line Tools runtime, which is
+            # already readable, instead of the selected Xcode outside the Seatbelt allowlist.
+            'DEVELOPER_DIR': '/Library/Developer/CommandLineTools',
             'CI_DEPENDENCY_PROXY_URL': proxy.geturl(),
             'CI_DEPENDENCY_GRADLE_WRAPPER_JAR': str(wrapper / 'gradle-wrapper.jar'),
             'OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED': '',
