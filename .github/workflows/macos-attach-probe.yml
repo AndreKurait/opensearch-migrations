@@ -1,4 +1,4 @@
-name: Probe macOS JVM attach
+name: Probe macOS npm install
 on:
   push:
     branches: [ci/probe-macos-attach]
@@ -6,80 +6,40 @@ permissions: {contents: read}
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
       - uses: ./.github/actions/setup-env
-        with: {gradle-cache-enabled: 'false', dependency-proxy-enabled: 'false'}
-      - name: Probe JVM self-attach with and without Unix socket access
+        with:
+          gradle-cache-enabled: 'false'
+          dependency-proxy-enabled: 'true'
+      - name: Run npm install in Seatbelt and print its debug log
+        env:
+          CI_DEPENDENCY_TEST_SOURCE: ${{ github.workspace }}
         run: |
           python3 - <<'PY'
+          import contextlib
           import importlib.util
-          import json
-          import os
-          import subprocess
-          import sys
+          import tempfile
           from pathlib import Path
 
           spec = importlib.util.spec_from_file_location('guard', '.github/ci/network/darwin_guard.py')
           guard = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(guard)
-          java = Path(os.environ['JAVA_HOME']).resolve()
-          source = '''
-          import com.sun.tools.attach.VirtualMachine;
-          public class AttachProbe {
-              public static void main(String[] args) throws Exception {
-                  VirtualMachine vm = VirtualMachine.attach(Long.toString(ProcessHandle.current().pid()));
-                  System.out.println("ATTACH_OK");
-                  vm.detach();
-              }
-          }
-          '''
 
-          def run_profile(label, unix_sockets):
-              with guard.guest_directory('attach-probe-') as directory:
-                  temp = Path(directory).resolve()
-                  (temp / 'home').mkdir()
-                  (temp / 'tmp').mkdir()
-                  guest_java = temp / 'jdk'
-                  subprocess.run(['/usr/bin/ditto', str(java), str(guest_java)], check=True)
-                  profile = guard.seatbelt(temp, guest_java, 1, False)
-                  if unix_sockets:
-                      path = json.dumps(str(temp))
-                      profile += '\n' + '\n'.join([
-                          f'(allow network-bind (local unix-socket (subpath {path})))',
-                          f'(allow network-inbound (local unix-socket (subpath {path})))',
-                          f'(allow network-outbound (remote unix-socket (subpath {path})))',
-                      ])
-                  (temp / 'probe.sb').write_text(profile)
-                  (temp / 'AttachProbe.java').write_text(source)
-                  subprocess.run([str(java / 'bin' / 'javac'), '--add-modules', 'jdk.attach',
-                                  '-d', str(temp), str(temp / 'AttachProbe.java')], check=True)
-                  subprocess.run(['/usr/bin/sudo', '-n', '/usr/sbin/chown', '-R',
-                                  str(guard.GUEST_UID), str(temp)], check=True)
-                  subprocess.run(['/usr/bin/sudo', '-n', '/bin/chmod', '0755', str(temp)], check=True)
-                  env = {
-                      'PATH': f'{guest_java}/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-                      'HOME': str(temp / 'home'),
-                      'TMPDIR': str(temp / 'tmp'),
-                      'JAVA_HOME': str(guest_java),
-                      'JAVA_TOOL_OPTIONS': f'-Djava.io.tmpdir={temp / "tmp"}',
-                  }
-                  prefix = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-I',
-                            str(Path('.github/ci/network/darwin_guard.py').resolve()), 'guest',
-                            json.dumps(env), str(temp / 'probe.sb')]
-                  result = subprocess.run(prefix + [
-                      str(guest_java / 'bin' / 'java'), '--add-modules', 'jdk.attach',
-                      '-Djdk.attach.allowAttachSelf=true', '-cp', str(temp), 'AttachProbe',
-                  ], capture_output=True, text=True, cwd=temp)
-                  print(f'===== {label} rc={result.returncode}')
-                  print(result.stdout[-4000:])
-                  print(result.stderr[-4000:])
-                  return result.returncode
+          @contextlib.contextmanager
+          def preserve_logs(prefix):
+              directory = tempfile.mkdtemp(prefix=prefix, dir='/private/tmp')
+              try:
+                  yield directory
+              finally:
+                  logs = Path(directory) / 'home' / '.npm' / '_logs'
+                  if logs.exists():
+                      for log in sorted(logs.glob('*')):
+                          print(f'===== {log.name} =====')
+                          print(log.read_text(errors='replace')[-60000:])
 
-          baseline = run_profile('baseline', False)
-          unix_sockets = run_profile('unix-sockets', True)
-          print(f'baseline={baseline} unix_sockets={unix_sockets}')
-          sys.exit(0 if baseline != 0 and unix_sockets == 0 else 1)
+          guard.guest_directory = preserve_logs
+          guard.build(False, [':migrationConsole:installDependencies', '--info'])
           PY
