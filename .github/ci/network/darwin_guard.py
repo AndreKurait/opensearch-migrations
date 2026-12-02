@@ -327,6 +327,12 @@ def build(ipc, command_line=None):
             'npm_config_registry': f'{proxy.geturl().rstrip("/")}/npm/',
             'npm_config_audit': 'false',
             'npm_config_update_notifier': 'false',
+            # The venv's pip build dependencies must use the same loopback broker; Seatbelt
+            # denies direct PyPI access and the broker serves the pinned simple index.
+            'PIP_INDEX_URL': f'{proxy.geturl().rstrip("/")}/pypi/simple/',
+            'PIP_EXTRA_INDEX_URL': '',
+            'PIP_CONFIG_FILE': '/dev/null',
+            'PIP_DISABLE_PIP_VERSION_CHECK': '1',
             # /usr/bin/python3 is an xcrun shim. Use the Command Line Tools runtime, which is
             # already readable, instead of the selected Xcode outside the Seatbelt allowlist.
             'DEVELOPER_DIR': '/Library/Developer/CommandLineTools',
