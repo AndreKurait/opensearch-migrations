@@ -72,7 +72,7 @@ jobs:
                   result = subprocess.run(prefix + [
                       str(guest_java / 'bin' / 'java'), '--add-modules', 'jdk.attach',
                       '-Djdk.attach.allowAttachSelf=true', '-cp', str(temp), 'AttachProbe',
-                  ], capture_output=True, text=True)
+                  ], capture_output=True, text=True, cwd=temp)
                   print(f'===== {label} rc={result.returncode}')
                   print(result.stdout[-4000:])
                   print(result.stderr[-4000:])
