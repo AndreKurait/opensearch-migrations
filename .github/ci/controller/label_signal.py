@@ -1,4 +1,4 @@
-"""Authenticate a metadata-only PR label signal without executing candidate code."""
+"""Authenticate a metadata-only PR signal without executing candidate code."""
 import base64
 from hashlib import sha256
 import io
@@ -11,6 +11,7 @@ from zipfile import ZipFile
 SIGNAL = '.github/workflows/aws-pr-label.yml'
 JOB = '.github/workflows/aws-pr-label-signal.yml'
 REQUEST = 'label-request.json'
+AUTOMATIC = 'automatic-smoke'
 SHA = r'[0-9a-f]{40}'
 MAX_ARCHIVE = 16384
 MAX_REQUEST = 2048
@@ -66,7 +67,7 @@ def read_request(event, repository, groups, authenticate):
         raise ValueError('Invalid label signal actor')
     permission = authenticate(f'repos/{repository}/collaborators/{actor}/permission')['permission']
     if permission not in ('write', 'maintain', 'admin'):
-        raise PermissionError('Applying an AWS label requires current repository write permission')
+        raise PermissionError('Requesting AWS tests requires current repository write permission')
 
     name = f'aws-pr-label-{run_id}-{run["run_attempt"]}'
     listing = authenticate(f'repos/{repository}/actions/runs/{run_id}/artifacts?name={name}&per_page=2')
@@ -87,15 +88,19 @@ def read_request(event, repository, groups, authenticate):
     if (not isinstance(request, dict) or set(request) != {'pr', 'sha', 'label'} or
             not positive(request['pr']) or not isinstance(request['sha'], str) or
             not re.fullmatch(SHA, request['sha']) or request['sha'] != run.get('head_sha') or
-            not isinstance(request['label'], str) or request['label'] not in groups or request['label'] == 'all'):
+            not isinstance(request['label'], str) or
+            (request['label'] != AUTOMATIC and
+             (request['label'] not in groups or request['label'] == 'all'))):
         raise ValueError('Invalid PR label request')
     pr = authenticate(f'repos/{repository}/pulls/{request["pr"]}')
     head_repo = pr.get('head', {}).get('repo', {}).get('full_name')
+    automatic = request['label'] == AUTOMATIC
     if (pr.get('state') != 'open' or pr.get('base', {}).get('ref') != 'main' or
             pr.get('base', {}).get('repo', {}).get('full_name') != repository or
             pr.get('head', {}).get('sha') != request['sha'] or
             head_repo != run.get('head_repository', {}).get('full_name') or
-            request['label'] not in {label['name'] for label in pr.get('labels', [])}):
+            (automatic and (head_repo != repository or pr.get('draft') is not False)) or
+            (not automatic and request['label'] not in {label['name'] for label in pr.get('labels', [])})):
         raise ValueError('The label no longer approves the current open PR head')
 
     references = run.get('referenced_workflows', [])
@@ -116,4 +121,4 @@ def read_request(event, repository, groups, authenticate):
             actual = workflow_bytes(repo, ref, path, authenticate)
             if sha256(actual).digest() != expected:
                 raise ValueError('PR signal workflows differ from reviewed main; use /aws-test FULL_HEAD_SHA')
-    return {**request, 'actor': actor}
+    return {**request, 'actor': actor, **({'automatic': True} if automatic else {})}
