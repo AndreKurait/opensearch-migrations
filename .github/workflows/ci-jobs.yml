@@ -109,7 +109,7 @@ jobs:
           set -euo pipefail
           guard="$RUNNER_TEMP/darwin_guard.py"
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
-          expected=f3ec1010c7bb124bc39a160b680c48865859560b632faafbe032f7b2e5e1eb6a
+          expected=0c75a1ecf29c325e166f2a18367134a8ca569638b7393dcaec9358630b74fc6f
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           /usr/bin/python3 "$guard" install
       # END generated network guard
