@@ -156,3 +156,37 @@ test('persistent archive outages stop after five attempts', async (t) => {
   assert.deepEqual(delays, [1000, 2000, 4000, 8000]);
   await assert.rejects(fs.stat(path.join(dir, 'restored')), {code: 'ENOENT'});
 });
+
+test('transient metadata failures retry before restoring the verified archive', async (t) => {
+  const {dir, member, source} = await fixture(t);
+  let attempts = 0;
+  const delays = [];
+  const destination = path.join(dir, 'restored');
+  await safeRestore([member], 'wanted', [], {
+    destination,
+    delay: async ms => delays.push(ms),
+    download: async () => {
+      if (++attempts < 3) throw Object.assign(new Error('unavailable'), {code: 'HTTP_503'});
+      return {ok: true, matchedKey: 'wanted', signedDownloadUrl: signed};
+    },
+    request: async () => new Response(await fs.readFile(source)),
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [1000, 2000]);
+  assert.equal(await fs.readFile(destination, 'utf8'), 'ordinary public cache bytes');
+});
+
+test('metadata authentication failures are terminal and transient failures have a retry bound', async () => {
+  for (const [code, limit] of [['HTTP_403', 1], ['HTTP_503', 5]]) {
+    let attempts = 0;
+    await assert.rejects(safeRestore(['member'], 'wanted', [], {
+      delay: async () => {},
+      download: async () => {
+        attempts++;
+        throw Object.assign(new Error('metadata failure'), {code});
+      },
+      request: () => assert.fail('Metadata did not resolve'),
+    }), {code});
+    assert.equal(attempts, limit);
+  }
+});
