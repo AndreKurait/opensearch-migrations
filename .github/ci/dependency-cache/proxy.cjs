@@ -40,6 +40,9 @@ const registries = {
   distroless: {host: 'gcr.io', realm: 'https://gcr.io/v2/token', service: 'gcr.io', repo: 'distroless/static', cdn: []},
 };
 const pinnedRawArtifacts = {
+  '/raw/node/v22.14.0/node-v22.14.0-linux-arm64.tar.gz': '8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0',
+  '/raw/node/v22.14.0/node-v22.14.0-darwin-x64.tar.gz': '6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250',
+  '/raw/node/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz': 'e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42',
   '/raw/node/v22.14.0/node-v22.14.0-linux-x64.tar.gz': '9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2',
   '/raw/bubblewrap/bubblewrap_0.9.0-1ubuntu0.3_amd64.deb': '2461f1beee9cb04c8942739fe1a2b37e7b7c2a3d518f0779dc75f9245baa3094',
   '/raw/elastic/downloads/elasticsearch/elasticsearch-5.6.16.tar.gz': '6b035a59337d571ab70cea72cc55225c027ad142fbb07fd8984e54261657c77f',
@@ -188,14 +191,9 @@ function parseKey(key) {
     return {urls: [new URL(sources[originId])], cdn: []};
   }
   if (kind === 'raw' && originId === 'node') {
-    const digests = {
-      'node-v22.14.0-darwin-arm64.tar.gz': 'e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42',
-      'node-v22.14.0-darwin-x64.tar.gz': '6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250',
-      'node-v22.14.0-linux-x64.tar.gz': '9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2',
-      'node-v22.14.0-linux-arm64.tar.gz': '8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0',
-    };
-    if (parts.length !== 4 || parts[2] !== 'v22.14.0' || !Object.hasOwn(digests, parts[3])) throw new Error('Unpinned Node.js distribution');
-    return {urls: [new URL(`https://nodejs.org/dist/${parts[2]}/${parts[3]}`)], cdn: [], digest: digests[parts[3]]};
+    const digest = pinnedRawArtifacts[key];
+    if (parts.length !== 4 || parts[2] !== 'v22.14.0' || !digest) throw new Error('Unpinned Node.js distribution');
+    return {urls: [new URL(`https://nodejs.org/dist/${parts[2]}/${parts[3]}`)], cdn: [], digest};
   }
   if (kind === 'raw' && Object.hasOwn(rawOrigins, originId) && parts.length >= 3) {
     const [origin, cdn] = rawOrigins[originId];

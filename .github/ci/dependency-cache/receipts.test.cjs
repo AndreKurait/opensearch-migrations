@@ -213,3 +213,31 @@ test('recorders reuse verified Alpine release packages within the publisher refr
   assert.equal(reusableRecordingEntry({...entry, missing: true}, 600_000), false);
   assert.equal(reusableRecordingEntry({...entry, key: key.replace('/v3.24/', '/edge/')}, 600_000), false);
 });
+
+test('normal readers reuse all pinned Node archives beyond the metadata freshness window', async () => {
+  const {pinnedRawDigest, validateKey} = require('./proxy.cjs');
+  const {openReadStore} = require('./openartifact/cold.cjs');
+  const keys = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']
+    .map(platform => `/raw/node/v22.14.0/node-v22.14.0-${platform}.tar.gz`);
+  const entries = keys.map(key => ({key, digest: pinnedRawDigest(key), size: 123, verifiedAt: 0}));
+  let reads = 0;
+  const store = await openReadStore({
+    openReader: async () => ({entries, resolve: async key => {reads++; return entries.find(entry => entry.key === key);}}),
+    cold: {resolve: () => assert.fail('pinned archive must not be fetched upstream again')},
+    reportMiss: () => assert.fail('published archive must not be a cache miss'),
+  });
+  assert.equal(store.entries.length, keys.length);
+  for (const entry of entries) {
+    assert.match(entry.digest, /^[a-f0-9]{64}$/);
+    assert.equal(validateKey(entry.key), entry.key);
+    assert.equal(isFreshEntry(entry, 86_400_000), true);
+    assert.equal(isFreshEntry({...entry, missing: true}, 86_400_000), false);
+    assert.deepEqual(await store.resolve(entry.key), entry);
+  }
+  assert.equal(reads, keys.length);
+  for (const key of [keys[0].replace('darwin-arm64', 'darwin-unknown'), keys[0].replaceAll('22.14.0', '22.15.0')]) {
+    assert.equal(pinnedRawDigest(key), undefined);
+    assert.equal(isFreshEntry({key, verifiedAt: 0}, 86_400_000), false);
+    assert.throws(() => validateKey(key), /Unpinned Node.js distribution/);
+  }
+});
