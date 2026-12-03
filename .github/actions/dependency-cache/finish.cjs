@@ -145,6 +145,15 @@ async function finish() {
     if (process.env.GITHUB_ACTIONS === 'true') {
       const originFile = path.join(dir, 'origin-requests.jsonl');
       const files = origins === null ? [] : [originFile];
+      if (process.env.CI_DEPENDENCY_CACHE_TIMING === '1') {
+        const {timingRecords} = require('../../ci/dependency-cache/cache-timing.cjs');
+        const log = await fs.readFile(path.join(dir, 'service.log'), 'utf8').catch(() => '');
+        const records = timingRecords(log);
+        const file = path.join(dir, 'cache-timing.json');
+        await fs.writeFile(file, JSON.stringify(records), {mode: 0o600});
+        files.push(file);
+        console.log(`Dependency cache timing: ${records.length} sanitized records retained in the report artifact.`);
+      }
       if (origins === null) {
         const statusFile = path.join(dir, 'origin-report-status.txt');
         await fs.writeFile(statusFile, originSummary + '\n');

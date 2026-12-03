@@ -1,4 +1,5 @@
 'use strict';
+const {timing} = require('./cache-timing.cjs');
 
 const {spawn} = require('node:child_process');
 const {randomUUID} = require('node:crypto');
@@ -144,7 +145,9 @@ async function safeRestore(
   let response;
   for (let attempt = 1; attempt <= 5; attempt++) {
     try {
+      timing('metadata-start', primaryKey, attempt);
       response = await download(paths, primaryKey, restoreKeys);
+      timing('metadata-end', primaryKey, attempt);
       break;
     } catch (error) {
       // Metadata is needed before the archive retry loop can help. Retry only
@@ -167,7 +170,9 @@ async function safeRestore(
   for (let attempt = 1; attempt <= 5; attempt++) {
     let retryAfter = 0;
     try {
+      timing('archive-start', primaryKey, attempt);
       const data = await request(url, {redirect: 'error', signal: AbortSignal.timeout(15 * 60 * 1000)});
+      timing('archive-headers', primaryKey, attempt);
       if (!data.ok || !data.body) {
         const header = data.headers.get('retry-after');
         retryAfter = header === null ? 0 :
@@ -176,8 +181,10 @@ async function safeRestore(
         throw Object.assign(new Error('Cache archive HTTP error'), {code:`HTTP_${data.status}`});
       }
       await extractOne(data.body, paths[0], destination || path.resolve(paths[0]), maxBytes);
+      timing('archive-end', primaryKey, attempt);
       break;
     } catch (error) {
+      timing('archive-failed', primaryKey, attempt);
       const failure = safeFailure(url.hostname, 'archive', error);
       if (attempt === 5 || error.code === 'EEXIST' || /^HTTP_4(?!08|29)/.test(error.code)) throw failure;
       await delay(Math.min(30_000, Math.max(1000 * 2 ** (attempt - 1), Number.isFinite(retryAfter) ? retryAfter : 0)));

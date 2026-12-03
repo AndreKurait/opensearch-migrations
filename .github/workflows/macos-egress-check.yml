@@ -1,50 +1,73 @@
-name: Verify macOS workflow network policy
-on: [workflow_dispatch]
-permissions: {contents: read, actions: read}
+name: Diagnose full macOS cache timing
+'on':
+  workflow_dispatch:
+    inputs:
+      cache-only:
+        type: boolean
+        default: true
+        required: true
+permissions:
+  contents: read
+  actions: read
+env:
+  CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
+  python-version: '3.11'
+  java-version: '21'
+  gradle-version: 8.12.1
+  node-version: 22.x
+  CI_DEPENDENCY_CACHE_TIMING: '1'
 jobs:
-  seatbelt:
-    if: github.ref == 'refs/heads/main'
+  gradle-build-macos:
+    if: github.ref == 'refs/heads/ci/diagnose-macos-cache-timing'
+    permissions:
+      contents: read
+      actions: read
     runs-on: macos-15
-    timeout-minutes: 15
     steps:
-      # BEGIN generated network guard
-      - name: Enforce macOS network policy before candidate checkout
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        env:
-          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
-          GITHUB_META_TOKEN: ${{ github.token }}
-          PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443 objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443 repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-        run: |
-          set -euo pipefail
-          guard="$RUNNER_TEMP/darwin_guard.py"
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
-          expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
-          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
-          /usr/bin/python3 "$guard" install
-      # END generated network guard
-      - name: Verify candidate network, filesystem, and process boundaries
-        run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" fixture
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: {node-version: '22.x'}
-      - uses: ./.github/actions/install-dependency-toolkit
-        env: {CI_DEPENDENCY_STRICT_READ: '1'}
-      - uses: ./.github/actions/dependency-cache
-        env: {CI_DEPENDENCY_STRICT_READ: '1'}
-        with: {mode: read, catalog-token: '${{ github.token }}'}
-      - name: Fetch and verify the pinned platform-specific Corretto JDK
-        id: corretto
-        run: node .github/ci/dependency-cache/corretto.cjs
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with:
-          distribution: jdkfile
-          java-version: ${{ steps.corretto.outputs.java-version }}
-          jdkFile: ${{ steps.corretto.outputs.archive }}
-      - name: Compile and execute Java with the repository wrapper in Seatbelt
-        env: {CI_DEPENDENCY_TEST_SOURCE: '${{ github.workspace }}'}
-        run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" gradle-fixture
-      - name: Release the fixture firewall after candidate execution
-        if: always()
-        run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
+    - name: Enforce macOS network policy before candidate checkout
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
+        GITHUB_META_TOKEN: ${{ github.token }}
+        PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443 ${{ !inputs.cache-only
+          && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }} ${{ !inputs.cache-only
+          && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443
+          services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
+          ${{ !inputs.cache-only && 'get.helm.sh:443' || '' }}
+      run: 'set -euo pipefail
+
+        guard="$RUNNER_TEMP/darwin_guard.py"
+
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
+
+        expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
+
+        test "$(shasum -a 256 "$guard" | cut -d'' '' -f1)" = "$expected"
+
+        /usr/bin/python3 "$guard" install
+
+        '
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
+        persist-credentials: false
+    - name: Check out the candidate snapshot for Seatbelt
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        path: candidate
+        persist-credentials: false
+    - uses: ./.github/actions/setup-env
+      with:
+        gradle-cache-enabled: false
+        dependency-proxy-enabled: 'true'
+    - name: Run Gradle build on macOS
+      run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" build
+      env:
+        CI_DEPENDENCY_TEST_SOURCE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('{0}/candidate', github.workspace)
+          || github.workspace }}
+    - name: Release the runner firewall after candidate execution
+      if: always()
+      run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules

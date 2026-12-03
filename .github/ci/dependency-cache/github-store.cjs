@@ -1,4 +1,5 @@
 'use strict';
+const {timing} = require('./cache-timing.cjs');
 
 const { createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
@@ -351,7 +352,16 @@ function createStore(toolkit, options = {}) {
         if (entry.missing) return null;
         const { id } = locations.get(entry.digest);
         if (!pending.has(id)) {
-          const operation = limit(() => download(blobMap.get(id))).catch(error => { pending.delete(id); throw error; });
+          timing('queued', blobKey(id));
+          const operation = limit(async () => {
+            timing('started', blobKey(id));
+            await download(blobMap.get(id));
+            timing('verified', blobKey(id));
+          }).catch(error => {
+            timing('failed', blobKey(id));
+            pending.delete(id);
+            throw error;
+          });
           pending.set(id, operation);
         }
         await pending.get(id);
