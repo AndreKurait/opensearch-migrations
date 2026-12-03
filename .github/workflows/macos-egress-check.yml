@@ -1,4 +1,4 @@
-name: Observe Ubuntu22 stripe startup and full workload
+name: Observe fixed Linux agent with full stripe2
 'on':
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ env:
   node-version: 22.x
 jobs:
   stripe:
-    if: github.ref == 'refs/heads/ci/diagnose-linux22-startup'
+    if: github.ref == 'refs/heads/ci/diagnose-linux22-fixed-agent'
     permissions:
       contents: read
       actions: read
@@ -39,7 +39,7 @@ jobs:
       env:
         STARTUP_OBSERVATION_TOKEN: ${{ github.token }}
     - name: Restrict runner and container egress
-      uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1
+      uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a
       with:
         egress-policy: block
         disable-telemetry: true
