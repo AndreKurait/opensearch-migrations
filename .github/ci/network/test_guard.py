@@ -61,12 +61,14 @@ class DarwinGuard(unittest.TestCase):
 
 
 class Policy(unittest.TestCase):
-    def test_runtime_dns_refresh_precedes_the_guard_download_and_is_shared(self):
+    def test_runtime_dns_refresh_follows_policy_readiness_and_is_shared(self):
         job = render.POLICY['jobs']['ci-jobs.yml/gradle-extended-check']
         definitions = ({}, set())
         step = render.guard(job, definitions)
         self.assertLess(step.index('step-security/harden-runner@'), step.index(render.RUNTIME_DNS_ACTION))
-        self.assertLess(step.index(render.RUNTIME_DNS_ACTION), step.index('guard="$RUNNER_TEMP/linux_guard.py"'))
+        self.assertLess(step.index('guard="$RUNNER_TEMP/linux_guard.py"'), step.index(render.RUNTIME_DNS_ACTION))
+        self.assertLess(step.index(' install'), step.index(render.RUNTIME_DNS_ACTION))
+        self.assertLess(step.index(' probe'), step.index(render.RUNTIME_DNS_ACTION))
         self.assertIn('ACTIONS_RUNTIME_URL', step)
         self.assertIn('timeout: 8000', step)
         self.assertIn('env: {PATH:', step)

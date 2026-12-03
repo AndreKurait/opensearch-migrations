@@ -79,7 +79,20 @@ jobs:
             ${{ !inputs.cache-only && 'maven.search-guard.com:443' || '' }}
             ${{ !inputs.cache-only && 'artifacts.alfresco.com:443' || '' }}
             ${{ !inputs.cache-only && 'gcr.io:443 codeload.github.com:443 proxy.golang.org:443 sum.golang.org:443' || '' }}
-      - name: Refresh GitHub action runtime DNS before bootstrap
+      - name: Enforce Linux network policy before candidate checkout
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/linux_guard.py"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py" -o "$guard"
+          expected=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
+          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
+          sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
+          /usr/bin/python3 "$guard" probe
+      - name: Refresh GitHub action runtime DNS after policy readiness
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -116,19 +129,6 @@ jobs:
             if (!sources.ACTIONS_RUNTIME_URL || results.some(row => row.error || !row.addresses.length))
               throw new Error('Runtime DNS refresh incomplete; inspect the hostname-only report');
             core.info(`Refreshed ${hosts.size} action-runtime DNS names under the existing policy.`);
-      - name: Enforce Linux network policy before candidate checkout
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        env:
-          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          guard="$RUNNER_TEMP/linux_guard.py"
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py" -o "$guard"
-          expected=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
-          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
-          sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
-          /usr/bin/python3 "$guard" probe
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
         shell: bash

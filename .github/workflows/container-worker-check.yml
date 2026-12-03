@@ -20,7 +20,20 @@ jobs:
             cloud-images.ubuntu.com:443
             auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443
             pypi.org:443 files.pythonhosted.org:443
-      - name: Refresh GitHub action runtime DNS before bootstrap
+      - name: Enforce Linux network policy before candidate checkout
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/linux_guard.py"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py" -o "$guard"
+          expected=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
+          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
+          sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
+          /usr/bin/python3 "$guard" probe
+      - name: Refresh GitHub action runtime DNS after policy readiness
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -57,19 +70,6 @@ jobs:
             if (!sources.ACTIONS_RUNTIME_URL || results.some(row => row.error || !row.addresses.length))
               throw new Error('Runtime DNS refresh incomplete; inspect the hostname-only report');
             core.info(`Refreshed ${hosts.size} action-runtime DNS names under the existing policy.`);
-      - name: Enforce Linux network policy before candidate checkout
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        env:
-          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          guard="$RUNNER_TEMP/linux_guard.py"
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py" -o "$guard"
-          expected=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
-          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
-          sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
-          /usr/bin/python3 "$guard" probe
       # END generated network guard
       - name: Check hosted KVM availability before downloading any image
         shell: bash

@@ -27,7 +27,7 @@ def runtime_dns(definitions):
     script = (HERE / 'runtime_dns.js').read_text().rstrip()
     return '\n'.join([
         '- &' + anchor,
-        '  name: Refresh GitHub action runtime DNS before bootstrap',
+        '  name: Refresh GitHub action runtime DNS after policy readiness',
         '  uses: ' + RUNTIME_DNS_ACTION,
         '  with:',
         '    script: |',
@@ -112,7 +112,9 @@ def guard(job, definitions):
         definitions[1].add(kind)
         bits = bootstrap('linux_guard.py', native, 'Linux').splitlines()
         second = '\n'.join(['- &enforce_' + kind, '  ' + bits[0][2:], *bits[1:]])
-    parts = [first, runtime_dns(definitions), second]
+    # install() waits for the asynchronous vendor policy before exposing candidate code.
+    # Resolve runtime names after that barrier, through the configured vendor DNS path.
+    parts = [first, second, runtime_dns(definitions)]
     if 'unreviewedForkSandbox' in job:
         works = job['unreviewedForkSandbox']
         parts += [
