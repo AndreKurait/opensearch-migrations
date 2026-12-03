@@ -210,6 +210,7 @@ jobs:
           fi
           docker exec "${benchmark_env[@]}" "$console" \
             pipenv run pytest /root/lib/integ_test/integ_test/replayer_tests.py --unique_id="testindex" -s \
+              --source_admin_endpoint="https://elasticsearch:9200" \
               --junitxml=/tmp/replayer-tests.xml
 
       - name: Collect container logs
