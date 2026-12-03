@@ -4,13 +4,13 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, macos, codeload, java, java-prefetch]
+        options: [linux, linux-broker, macos, codeload, java, java-prefetch]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
 jobs:
   seatbelt:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform != 'linux'
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && !startsWith(inputs.platform, 'linux')
     runs-on: macos-15
     timeout-minutes: ${{ startsWith(inputs.platform, 'java') && 8 || 5 }}
     steps:
@@ -87,7 +87,7 @@ jobs:
         if: always() && startsWith(inputs.platform, 'java')
         run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
   linux:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux'
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && startsWith(inputs.platform, 'linux')
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -96,7 +96,9 @@ jobs:
         with:
           egress-policy: block
           disable-telemetry: true
-          allowed-endpoints: api.github.com:443 github.com:443 raw.githubusercontent.com:443
+          allowed-endpoints: >-
+            api.github.com:443 github.com:443 raw.githubusercontent.com:443
+            ${{ inputs.platform == 'linux-broker' && 'broker.actions.githubusercontent.com:443' || '' }}
       # Diagnostic branch only: compare the vendor policy, then the exact custom
       # guard, then remove only our guard. No candidate code or package clients run.
       - name: Compare fresh runner connections across custom guard installation
@@ -104,6 +106,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           POLICY_SHA: ${{ github.workflow_sha }}
+          PROBE_KIND: ${{ inputs.platform }}
         run: |
           set -euo pipefail
           guard="$RUNNER_TEMP/linux_guard.py"
@@ -114,4 +117,10 @@ jobs:
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected_guard"
           expected_probe=555470ca694f3305f866bafa952bf3844ac53e75b42a43ecdc34a160dfa6e856
           test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
+          if [[ "$PROBE_KIND" == linux-broker ]]; then
+            probe="$RUNNER_TEMP/linux-broker-probe.py"
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux-broker-probe.py" -o "$probe"
+            expected_broker=684346b6058f668b53e594181702ea4e2efeb3f44d408e8c2586280711332f72
+            test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_broker"
+          fi
           sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 "$probe"
