@@ -63,6 +63,8 @@ jobs:
       with:
         gradle-cache-enabled: false
         dependency-proxy-enabled: 'true'
+    - name: Start durable resource and timing checkpoints
+      uses: ./.github/actions/macos-observation
     - name: Run Gradle build on macOS
       run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" build
       env:
@@ -71,3 +73,11 @@ jobs:
     - name: Release the runner firewall after candidate execution
       if: always()
       run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
+    - name: Preserve local observation snapshots after execution
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: macos-build-observation-local-${{ github.run_id }}
+        path: ${{ runner.temp }}/macos-observation-*/checkpoint-*.json
+        if-no-files-found: warn
+        retention-days: 3

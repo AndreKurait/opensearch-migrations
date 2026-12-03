@@ -1,0 +1,7 @@
+name: Observe the full macOS build
+description: Diagnostic-only durable resource and cache timing checkpoints
+runs:
+  using: node24
+  main: start.cjs
+  post: stop.cjs
+  post-if: always()
