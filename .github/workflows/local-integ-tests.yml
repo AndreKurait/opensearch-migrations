@@ -80,7 +80,7 @@ jobs:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
-            api.github.com:443 github.com:443 raw.githubusercontent.com:443
+            api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}

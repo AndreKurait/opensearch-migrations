@@ -4,7 +4,8 @@
     "github": [
       "api.github.com:443",
       "github.com:443",
-      "raw.githubusercontent.com:443"
+      "raw.githubusercontent.com:443",
+      "broker.actions.githubusercontent.com:443"
     ],
     "bootstrap": [
       "objects.githubusercontent.com:443",
