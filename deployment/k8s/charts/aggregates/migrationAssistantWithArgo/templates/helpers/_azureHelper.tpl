@@ -18,18 +18,10 @@
 {{- .Values.azureStorageConfiguration.containerName | default (ternary "migration-test-bucket" "migration-snapshots" (eq (include "migration.azureIsLocal" .) "true")) -}}
 {{- end -}}
 
-{{- /*
-  An absolute cluster DNS name avoids searching the runner's inherited public DNS suffix.
-  This matters on Azure-hosted CI, where that search can fail before reaching the cluster name.
-*/}}
-{{- define "migration.azuriteBaseEndpoint" -}}
-{{- printf "http://%s.%s.svc.cluster.local.:10000" .Values.azureStorageConfiguration.localAzuriteEndpoint .Release.Namespace -}}
-{{- end -}}
-
 {{- /* Base URL without the account: the snapshot readers and the console append /<account>. */}}
 {{- define "migration.azureBaseEndpoint" -}}
 {{- if .Values.azureStorageConfiguration.useLocalAzurite -}}
-{{- include "migration.azuriteBaseEndpoint" . -}}
+{{- printf "http://%s.%s.svc.cluster.local:10000" .Values.azureStorageConfiguration.localAzuriteEndpoint .Release.Namespace -}}
 {{- else -}}
 {{- .Values.azureStorageConfiguration.endpoint | default "" -}}
 {{- end -}}

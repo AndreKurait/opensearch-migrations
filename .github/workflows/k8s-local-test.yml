@@ -159,6 +159,25 @@ jobs:
           done
           exit 1
 
+      - name: Keep pod DNS search within the kind cluster
+        shell: test-shell.sh {0}
+        # Kubelet adds the namespace/cluster search domains itself. Inheriting an Azure runner's
+        # public suffix can break fully qualified service lookups through guarded DNS.
+        # Keep the cluster search domains for every client, including TLS endpoints.
+        run: |
+          set -euo pipefail
+          nodes="$(kind get nodes --name "$KIND_CLUSTER_NAME")"
+          test -n "$nodes"
+          while IFS= read -r node; do
+            docker exec "$node" sh -eu -c '
+              filtered="$(mktemp)"
+              sed "/^[[:space:]]*search[[:space:]]/d; /^[[:space:]]*domain[[:space:]]/d" \
+                /etc/resolv.conf > "$filtered"
+              cat "$filtered" > /etc/resolv.conf
+              rm -f "$filtered"
+            '
+          done <<< "$nodes"
+
       - name: Start registry cache
         shell: test-shell.sh {0}
         if: (!inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true') || env.CI_DEPENDENCY_REGISTRY_ENDPOINT != ''
