@@ -154,7 +154,7 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
       - name: Record vendor-only numeric runner connectivity
-        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" vendor
+        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" OBSERVE_RUNTIME="$OBSERVE_RUNTIME" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" vendor
       - name: Preserve vendor checkpoint before guard installation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -164,7 +164,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Install and probe the unchanged custom guard
-        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" custom
+        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" OBSERVE_RUNTIME="$OBSERVE_RUNTIME" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" custom
       - name: Preserve custom guard checkpoint
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -175,7 +175,7 @@ jobs:
           retention-days: 3
       - name: Release only the diagnostic custom guard
         if: always()
-        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" cleanup
+        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" OBSERVE_RUNTIME="$OBSERVE_RUNTIME" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" cleanup
 
   # Observation only: uploaded checkpoints require inspection; this does not run or verify a full build.
   long-macos:
