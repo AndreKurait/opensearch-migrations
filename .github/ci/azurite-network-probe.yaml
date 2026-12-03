@@ -104,7 +104,7 @@ spec:
         command:
         - /bin/sh
         - -c
-        - "set -e\nCONN=\"DefaultEndpointsProtocol=http;AccountName=${ACCOUNT_NAME};AccountKey=${ACCOUNT_KEY};BlobEndpoint=${BLOB_ENDPOINT};\"\
+        - "set -e\ncat /etc/resolv.conf\nCONN=\"DefaultEndpointsProtocol=http;AccountName=${ACCOUNT_NAME};AccountKey=${ACCOUNT_KEY};BlobEndpoint=${BLOB_ENDPOINT};\"\
           \n# Azurite has no seed directory like fake-gcs-server; repository-azure\
           \ needs the container to exist.\n# Finish a failed attempt before the Job\
           \ deadline kills its pod and loses the logs.\n# This hook only contacts\

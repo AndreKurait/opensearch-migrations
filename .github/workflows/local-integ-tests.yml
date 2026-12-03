@@ -132,6 +132,64 @@ jobs:
           cat "$RUNNER_TEMP/azurite-probe/hook.log"
           cat "$RUNNER_TEMP/azurite-probe/resources.txt"
           exit "$result"
+      - name: Record pod DNS before BuildKit setup
+        shell: test-shell.sh {0}
+        run: |
+          set -euo pipefail
+          kubectl --context kind-ma -n ma run network-dns \
+            --image=mcr.microsoft.com/azure-cli:2.91.0 --restart=Never \
+            --overrides='{"spec":{"automountServiceAccountToken":false}}' \
+            --command -- sleep 1800
+          kubectl --context kind-ma -n ma wait --for=condition=Ready pod/network-dns --timeout=120s
+          kubectl --context kind-ma -n ma get pod network-dns -o yaml > "$RUNNER_TEMP/azurite-probe/dns-pod.yaml"
+          kubectl --context kind-ma -n ma exec network-dns -- cat /etc/resolv.conf \
+            | tee "$RUNNER_TEMP/azurite-probe/resolv-before.txt"
+          kubectl --context kind-ma -n ma exec network-dns -- timeout 15s python3 -c \
+            'import socket; print([(h, socket.getaddrinfo(h, 10000, type=socket.SOCK_STREAM)) for h in ("kubernetes.default.svc.cluster.local", "azurite.ma.svc.cluster.local")])' \
+            | tee "$RUNNER_TEMP/azurite-probe/dns-before.txt"
+      - name: Exercise the real BuildKit and registry setup
+        shell: test-shell.sh {0}
+        run: |
+          set -euo pipefail
+          kubectl config unset current-context || true
+          export CI_DEPENDENCY_REGISTRY_HELPER="$RUNNER_TEMP/local-integ-scripts/registry-cache.sh"
+          . "$RUNNER_TEMP/local-integ-scripts/dockerHostedBuildkit.sh"
+          KUBE_CONTEXT="kind-${KIND_CLUSTER_NAME}" setup_build_backend
+          mapfile -t kind_nodes < <(kind get nodes --name "$KIND_CLUSTER_NAME")
+          connect_cluster_to_registry_network kind "${kind_nodes[@]}"
+          context=$(mktemp -d)
+          printf 'FROM registry:2\nRUN echo buildkit-network-probe\n' > "$context/Dockerfile"
+          docker buildx build --builder "builder-kind-${KIND_CLUSTER_NAME}" \
+            --load --tag azurite-network-probe:local --progress=plain "$context"
+      - name: Record DNS and retry the hook after BuildKit
+        if: always()
+        shell: test-shell.sh {0}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/azurite-probe"
+          result=0
+          kubectl --context kind-ma -n ma exec network-dns -- cat /etc/resolv.conf \
+            > "$RUNNER_TEMP/azurite-probe/resolv-after.txt" 2>&1 || result=$?
+          kubectl --context kind-ma -n ma exec network-dns -- timeout 15s python3 -c \
+            'import socket; print([(h, socket.getaddrinfo(h, 10000, type=socket.SOCK_STREAM)) for h in ("kubernetes.default.svc.cluster.local", "azurite.ma.svc.cluster.local")])' \
+            > "$RUNNER_TEMP/azurite-probe/dns-after.txt" 2>&1 || result=$?
+          kubectl --context kind-ma -n ma delete job create-azurite-container-ma --ignore-not-found
+          kubectl --context kind-ma -n ma apply -f .github/ci/azurite-network-probe.yaml
+          kubectl --context kind-ma -n ma wait --for=condition=complete job/create-azurite-container-ma \
+            --timeout=660s || result=$?
+          kubectl --context kind-ma -n ma logs job/create-azurite-container-ma \
+            > "$RUNNER_TEMP/azurite-probe/after-buildkit-hook.log" 2>&1 || true
+          kubectl --context kind-ma -n ma get services,endpointslices -o yaml \
+            > "$RUNNER_TEMP/azurite-probe/services-after.yaml" 2>&1 || true
+          kubectl --context kind-ma -n ma get pods -o yaml \
+            > "$RUNNER_TEMP/azurite-probe/pods-after.yaml" 2>&1 || true
+          kubectl --context kind-ma -n kube-system logs -l k8s-app=kube-dns --prefix --tail=200 \
+            > "$RUNNER_TEMP/azurite-probe/coredns-after.log" 2>&1 || true
+          kubectl --context kind-ma -n kube-system get configmap coredns -o yaml \
+            > "$RUNNER_TEMP/azurite-probe/corefile-after.yaml" 2>&1 || true
+          cat "$RUNNER_TEMP/azurite-probe/dns-after.txt"
+          cat "$RUNNER_TEMP/azurite-probe/after-buildkit-hook.log"
+          exit "$result"
       - name: Upload network probe evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
