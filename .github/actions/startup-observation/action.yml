@@ -1,0 +1,8 @@
+name: Passive startup observation
+description: Preserve bounded startup metadata independently of the runner log channel.
+runs:
+  using: node24
+  pre: pre.cjs
+  main: main.cjs
+  post: post.cjs
+  post-if: always()
