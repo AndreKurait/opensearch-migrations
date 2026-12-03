@@ -162,7 +162,7 @@ jobs:
 
         --max-workers $MAX_WORKERS \
 
-        -Dtest.striping.total=${{ strategy.job-total }} \
+        -Dtest.striping.total=30 \
 
         -Dtest.striping.index=${{ matrix.index }} \
 
