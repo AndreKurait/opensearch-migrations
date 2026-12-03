@@ -21,7 +21,11 @@ async function requestGitHub(url, phase, {method = 'GET', body, headers, signal}
       const response = await new Promise((resolve, reject) => {
         const req = https.request(url, {
           agent: false, family: isIP(address), servername: url.hostname, method, headers, signal,
-          lookup: (name, opts, cb) => name === url.hostname ? cb(null, address, isIP(address)) : cb(new Error('Unexpected TLS host')),
+          // TLS must finish constructing the socket before a connect failure can
+          // arrive. A synchronous lookup can destroy it before error handlers exist.
+          lookup: (name, opts, cb) => process.nextTick(cb, ...(
+            name === url.hostname ? [null, address, isIP(address)] : [new Error('Unexpected TLS host')]
+          )),
         });
         const timer = setTimeout(() => req.destroy(Object.assign(new Error('Cache connection timed out'), {code: 'ETIMEDOUT'})), 9000);
         req.once('response', res => { clearTimeout(timer); resolve(res); });
