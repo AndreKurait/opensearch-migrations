@@ -428,9 +428,16 @@ def fixture(ipc):
             host_after.listen()
             # Exercise the trusted control plane after installing the same IPC
             # rules that isolate the build. This was previously reset on input.
-            with socket.create_connection(host_after.getsockname(), timeout=3):
-                peer, _ = host_after.accept()
-                peer.close()
+            try:
+                with socket.create_connection(host_after.getsockname(), timeout=3):
+                    peer, _ = host_after.accept()
+                    peer.close()
+            except OSError:
+                print('Trusted localhost listener:', host_after.getsockname(), flush=True)
+                for anchor in (ANCHOR, ANCHOR + '/gradle-ipc'):
+                    command(['/usr/bin/sudo', '-n', PF, '-a', anchor, '-vvs', 'rules'])
+                command(['/usr/bin/sudo', '-n', PF, '-ss'])
+                raise
             if execute(['/usr/bin/nc', '-z', '-G', '2', '127.0.0.1', str(host_after.getsockname()[1])]).returncode == 0:
                 for anchor in (ANCHOR, ANCHOR + '/gradle-ipc'):
                     command(['/usr/bin/sudo', '-n', PF, '-a', anchor, '-vvs', 'rules'])
