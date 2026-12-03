@@ -33,7 +33,7 @@ jobs:
       # BEGIN generated network guard
       - &network_1
         name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -238,7 +238,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -360,7 +360,7 @@ jobs:
       # BEGIN generated network guard
       - &network_3
         name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -469,7 +469,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -522,7 +522,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -652,7 +652,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -725,7 +725,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -781,7 +781,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -819,7 +819,7 @@ jobs:
       # BEGIN generated network guard
       - &network_9
         name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -872,7 +872,7 @@ jobs:
     steps:
     # BEGIN generated network guard
     - name: Restrict runner and container egress
-      uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+      uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
       with:
         egress-policy: block
         disable-telemetry: true
@@ -901,7 +901,7 @@ jobs:
     steps:
     # BEGIN generated network guard
     - name: Restrict runner and container egress
-      uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+      uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
       with:
         egress-policy: block
         disable-telemetry: true

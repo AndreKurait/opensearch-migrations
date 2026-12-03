@@ -1,5 +1,5 @@
 {
-  "action": "e14015d583714f6e62063499dc959a02595150a1",
+  "action": "1d88384fd173af6ecb012dfd0264a306b711241a",
   "purposes": {
     "github": [
       "api.github.com:443",
@@ -687,5 +687,5 @@
       "nativePrivileges": false
     }
   },
-  "version": "v2.21.1"
+  "version": "v2.22.4"
 }
