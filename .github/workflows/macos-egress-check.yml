@@ -4,7 +4,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, macos, codeload, java]
+        options: [linux, macos, codeload, java, java-prefetch]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
@@ -12,7 +12,7 @@ jobs:
   seatbelt:
     if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform != 'linux'
     runs-on: macos-15
-    timeout-minutes: ${{ inputs.platform == 'java' && 8 || 5 }}
+    timeout-minutes: ${{ startsWith(inputs.platform, 'java') && 8 || 5 }}
     steps:
       # BEGIN generated network guard
       - name: Enforce macOS network policy before candidate checkout
@@ -38,7 +38,7 @@ jobs:
           expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
-          if [[ "$PROBE_KIND" == java ]]; then
+          if [[ "$PROBE_KIND" == java* ]]; then
             # Local composite actions are expanded when their step starts, after
             # PF is installed. A top-level remote uses step would prefetch too early.
             action_dir="$GITHUB_WORKSPACE/.github/actions/codeload-java-probe"
@@ -68,15 +68,23 @@ jobs:
           fi
           # This branch executes only the trusted diagnostic, never candidate code.
           # Release PF when this bounded observation ends, even if a probe fails.
-          trap 'if [[ "$PROBE_KIND" != java ]]; then sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules; fi' EXIT
+          trap 'if [[ "$PROBE_KIND" != java* ]]; then sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules; fi' EXIT
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1],"install"],check=True,timeout=120)' "$guard"
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1]],check=True,timeout=120)' "$probe"
       # END generated network guard
+      # A top-level repository action is prefetched at job setup, before the
+      # first step. This matches the failing CI job's pre-firewall DNS history.
+      - name: Check out the trusted diagnostic after PF installation
+        if: inputs.platform == 'java-prefetch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
       - name: Download and execute the pinned nested Java action under PF
-        if: inputs.platform == 'java'
+        if: startsWith(inputs.platform, 'java')
         uses: ./.github/actions/codeload-java-probe
       - name: Release the diagnostic firewall
-        if: always() && inputs.platform == 'java'
+        if: always() && startsWith(inputs.platform, 'java')
         run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
   linux:
     if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux'
