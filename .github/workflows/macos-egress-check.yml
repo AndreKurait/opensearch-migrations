@@ -64,6 +64,6 @@ jobs:
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux-control-plane-probe.py" -o "$probe"
           expected_guard=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected_guard"
-          expected_probe=5ceac3ed8cdffccb2c85afcf4621cc1a215e9747beec18fc8dee11555622f7d9
+          expected_probe=555470ca694f3305f866bafa952bf3844ac53e75b42a43ecdc34a160dfa6e856
           test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
           sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 "$probe"

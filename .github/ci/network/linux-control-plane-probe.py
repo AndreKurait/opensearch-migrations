@@ -134,6 +134,30 @@ def main():
     targets = sorted(set(peers) | {"1.1.1.1"})
     report["vendorOnlyBefore"] = snapshot(guard, peers)
     report["connectionsBefore"] = as_runner(targets)
+    # The runner connected before the vendor DNS proxy was installed. Re-resolve
+    # its known broker hostname to test whether a cached address lacks a rule.
+    # This is already an implicit vendor destination, never an arbitrary host.
+    account = pwd.getpwnam("runner")
+
+    def drop_privileges():
+        os.initgroups(account.pw_name, account.pw_gid)
+        os.setgid(account.pw_gid)
+        os.setuid(account.pw_uid)
+
+    resolved = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--resolve-broker"],
+        preexec_fn=drop_privileges,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    report["brokerDns"] = json.loads(resolved.stdout)
+    if report["brokerDns"]["uid"] != account.pw_uid:
+        raise RuntimeError("Broker DNS probe did not run as the runner user")
+    targets = sorted(set(targets) | set(report["brokerDns"].get("addresses", [])))
+    report["vendorAfterBrokerDns"] = snapshot(guard, targets)
+    report["connectionsAfterBrokerDns"] = as_runner(targets)
 
     def alarm(_signal, _frame):
         raise TimeoutError("Bounded diagnostic deadline reached")
@@ -171,5 +195,15 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--connect"]:
         print(json.dumps({"uid": os.geteuid(), "connections": connections(json.loads(sys.argv[2]))}), flush=True)
+    elif sys.argv[1:2] == ["--resolve-broker"]:
+        output = {"uid": os.geteuid(), "host": "broker.actions.githubusercontent.com"}
+        try:
+            output["addresses"] = sorted({
+                row[4][0] for row in socket.getaddrinfo(output["host"], 443, type=socket.SOCK_STREAM)
+                if ipaddress.ip_address(row[4][0]).is_global
+            })
+        except OSError as error:
+            output.update(error=type(error).__name__, errno=error.errno)
+        print(json.dumps(output), flush=True)
     else:
         main()
