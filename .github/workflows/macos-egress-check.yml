@@ -132,6 +132,48 @@ jobs:
     env:
       OBSERVE_RUNTIME: ${{ inputs.platform == 'linux-runtime' && '1' || '' }}
     steps:
+      - name: Record vendor bootstrap without a source download
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo -n /usr/bin/python3 -I - "$RUNNER_TEMP" <<'PY'
+          import datetime
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          # This runs after the vendor pre-step, before any helper fetch or
+          # custom guard. No DNS priming, raw logs, credentials or environment.
+          commands = {
+              "vendorOutputRules": ["/usr/sbin/iptables", "-w", "5", "-S", "OUTPUT"],
+              "establishedSockets": ["/usr/bin/ss", "-Htnp", "state", "established"],
+              "agentState": ["/usr/bin/systemctl", "show", "agent.service",
+                             "--property=ActiveState,SubState,Result,ExecMainStatus"],
+              "interfaces": ["/usr/sbin/ip", "-brief", "link"],
+          }
+          report = {"checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "scope": "Vendor pre-step only; no custom guard or explicit DNS resolution."}
+          for name, argv in commands.items():
+              try:
+                  result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+                  report[name] = {"returncode": result.returncode,
+                                  "stdout": result.stdout[:262144], "stderr": result.stderr[:4096]}
+              except subprocess.TimeoutExpired:
+                  report[name] = {"observationTimedOut": True}
+              except OSError as error:
+                  report[name] = {"errorType": type(error).__name__}
+          directory = Path(sys.argv[1]) / "linux-bootstrap-checkpoints"
+          directory.mkdir(exist_ok=True)
+          (directory / "vendor-bootstrap.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report), flush=True)
+          PY
+      - name: Preserve vendor bootstrap before the helper fetch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-bootstrap-${{ github.run_id }}
+          path: ${{ runner.temp }}/linux-bootstrap-checkpoints/*.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Fetch the immutable trusted diagnostic
         working-directory: ${{ runner.temp }}
         env:
