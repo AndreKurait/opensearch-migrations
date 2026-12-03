@@ -1,7 +1,10 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {processes, runtimeHosts, trustedLoopback, safeCode} = require('./worker.cjs');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const {processes, runtimeHosts, runnerServiceHosts, trustedLoopback, safeCode} = require('./worker.cjs');
 const {timingRecords} = require('../../ci/dependency-cache/cache-timing.cjs');
 
 test('process observations retain only numeric metrics and approved executable basenames', () => {
@@ -48,4 +51,32 @@ test('cache timing observations reconstruct only the approved schema', () => {
 
 test('trusted loopback probe completes and closes its sockets', async () => {
   assert.deepEqual(await trustedLoopback(), {connected: true});
+});
+
+test('runner settings reuse the actual guard parser without exposing configuration secrets', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-settings-proof-'));
+  t.after(() => fs.rm(temp, {recursive: true, force: true}));
+  const workspace = path.join(temp, 'work/repo/repo');
+  const settings = path.join(temp, 'work/actions-runner');
+  await fs.mkdir(workspace, {recursive: true});
+  await fs.mkdir(path.join(settings, 'cached'), {recursive: true});
+  await fs.writeFile(path.join(settings, '.runner'), JSON.stringify({
+    ServerUrlV2: 'https://user:secret-canary@broker.actions.githubusercontent.com/private?sig=secret-canary',
+    token: 'secret-canary',
+  }));
+  await fs.writeFile(path.join(settings, 'cached/.runner_migrated'), JSON.stringify({
+    ServerUrl: 'https://service.actions.githubusercontent.com.attacker.example/secret-canary',
+    ServerUrlV2: 'https://pipelines.actions.githubusercontent.com/secret-canary',
+  }));
+  const previous = process.env.RUNNER_WORKSPACE;
+  process.env.RUNNER_WORKSPACE = workspace;
+  t.after(() => {
+    if (previous === undefined) delete process.env.RUNNER_WORKSPACE;
+    else process.env.RUNNER_WORKSPACE = previous;
+  });
+  const result = await runnerServiceHosts();
+  assert.equal(result.available, true);
+  assert(result.hosts.includes('broker.actions.githubusercontent.com'));
+  assert(result.hosts.includes('pipelines.actions.githubusercontent.com'));
+  assert(!JSON.stringify(result).match(/secret-canary|attacker|private|sig=|user:/));
 });

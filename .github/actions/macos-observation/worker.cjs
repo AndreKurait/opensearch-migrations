@@ -44,6 +44,24 @@ async function command(file, args) {
   } catch (error) { return {ok: false, error: safeCode(error)}; }
 }
 
+async function runnerServiceHosts() {
+  try {
+    // Reuse the guard's settings discovery/validation rather than interpreting
+    // runner configuration (which may contain credentials) a second way.
+    const guard = path.resolve(__dirname, '../../ci/network/darwin_guard.py');
+    const script = 'import json,runpy,sys;g=runpy.run_path(sys.argv[1]);' +
+      'print(json.dumps(sorted({h for root in g["runner_roots"]() for h in g["runner_service_hosts"](root)})))';
+    const result = await command('/usr/bin/python3', ['-I', '-c', script, guard]);
+    if (!result.ok) return {available: false, error: result.error};
+    const endpoints = JSON.parse(result.stdout);
+    if (!Array.isArray(endpoints) || endpoints.length > 32 ||
+        !endpoints.every(host => typeof host === 'string' &&
+          /^(?:[a-z0-9-]+\.)+(?:actions\.githubusercontent\.com|githubapp\.com):443$/.test(host)))
+      throw new Error('Invalid runner service hostnames');
+    return {available: true, hosts: endpoints.map(host => host.slice(0, -4))};
+  } catch (error) { return {available: false, error: safeCode(error)}; }
+}
+
 function serviceConnection(host) {
   return new Promise(resolve => {
     let settled = false;
@@ -102,11 +120,15 @@ async function cacheTimings() {
 }
 
 async function snapshot() {
-  const [ps, memory, ipc, loopback, services, timing, disk] = await Promise.all([
+  const runnerSettings = await runnerServiceHosts();
+  const hosts = [...new Set([...runtimeHosts(process.env), ...(runnerSettings.hosts || [])])];
+  const [ps, memory, ipc, networkRules, pfStatistics, loopback, services, timing, disk] = await Promise.all([
     command('/bin/ps', ['-axo', 'pid=,ppid=,uid=,rss=,pcpu=,comm=']),
     command('/usr/bin/vm_stat', []),
     command('/usr/bin/sudo', ['-n', '/sbin/pfctl', '-a', 'com.apple/migrations-egress/gradle-ipc', '-vvs', 'rules']),
-    trustedLoopback(), Promise.all(runtimeHosts(process.env).map(serviceConnection)),
+    command('/usr/bin/sudo', ['-n', '/sbin/pfctl', '-a', 'com.apple/migrations-egress', '-vvs', 'rules']),
+    command('/usr/bin/sudo', ['-n', '/sbin/pfctl', '-si']),
+    trustedLoopback(), Promise.all(hosts.map(serviceConnection)),
     cacheTimings(), fs.statfs(process.env.RUNNER_TEMP),
   ]);
   return {observedAt: new Date().toISOString(), loadAverage: os.loadavg(),
@@ -114,6 +136,9 @@ async function snapshot() {
     disk: {availableBytes: disk.bavail * disk.bsize, freeBytes: disk.bfree * disk.bsize},
     processes: ps.ok ? processes(ps.stdout) : ps,
     ipcRules: ipc.ok ? ipc.stdout.slice(0, 16384) : ipc,
+    networkRules: networkRules.ok ? networkRules.stdout.slice(0, 16384) : networkRules,
+    pfStatistics: pfStatistics.ok ? pfStatistics.stdout.slice(0, 8192) : pfStatistics,
+    runnerSettings,
     trustedLoopback: loopback, serviceConnections: services, cacheTimings: timing};
 }
 
@@ -164,7 +189,7 @@ async function observe(dir) {
   } finally { await fs.writeFile(path.join(dir, 'done'), ''); }
 }
 
-module.exports = {processes, runtimeHosts, trustedLoopback, safeCode};
+module.exports = {processes, runtimeHosts, runnerServiceHosts, trustedLoopback, safeCode};
 if (require.main === module) {
   const task = process.argv[2] === 'upload'
     ? upload(process.argv[3], process.argv[4])
