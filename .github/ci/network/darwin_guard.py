@@ -200,12 +200,17 @@ def local_ipc():
         raise RuntimeError('Expected an unused non-administrative UID for the worker')
     broker_port = urllib.parse.urlsplit(os.environ.get('CI_DEPENDENCY_PROXY_URL', '')).port or 30071
     # Keep candidate IPC stateless until PF has verified the inbound listener.
-    # Trusted local clients establish state on output so their reply traffic remains available.
+    # A loopback SYN is filtered again on input, where socket ownership identifies
+    # the listener. Mark trusted-origin packets before that second pass rather
+    # than relying on output state to bypass the inbound candidate restriction.
     rules = (f'pass out quick on lo0 inet proto tcp to 127.0.0.1 port {broker_port} user {GUEST_UID} keep state\n'
              f'pass out quick on lo0 inet proto tcp to 127.0.0.1 port {first}:{last} user {GUEST_UID} '
              'no state\n'
              f'block return-rst out quick on lo0 proto tcp user {GUEST_UID}\n'
-             f'pass out quick on lo0 inet proto tcp to 127.0.0.1 user != {GUEST_UID} keep state\n'
+             f'pass out quick on lo0 inet proto tcp to 127.0.0.1 user != {GUEST_UID} '
+             'tag migrations_trusted_local no state\n'
+             'pass in quick on lo0 inet proto tcp to 127.0.0.1 '
+             'tagged migrations_trusted_local keep state\n'
              # The actual broker can bind within the ephemeral range, unlike the fixture broker.
              f'pass in quick on lo0 inet proto tcp to 127.0.0.1 port {broker_port} user {os.getuid()} keep state\n'
              f'pass in quick on lo0 inet proto tcp to 127.0.0.1 port {first}:{last} user {GUEST_UID} keep state\n'
@@ -421,10 +426,18 @@ def fixture(ipc):
         with socket.socket() as host_after:
             host_after.bind(('127.0.0.1', 0))
             host_after.listen()
+            # Exercise the trusted control plane after installing the same IPC
+            # rules that isolate the build. This was previously reset on input.
+            with socket.create_connection(host_after.getsockname(), timeout=3):
+                peer, _ = host_after.accept()
+                peer.close()
             if execute(['/usr/bin/nc', '-z', '-G', '2', '127.0.0.1', str(host_after.getsockname()[1])]).returncode == 0:
                 for anchor in (ANCHOR, ANCHOR + '/gradle-ipc'):
                     command(['/usr/bin/sudo', '-n', PF, '-a', anchor, '-vvs', 'rules'])
                 raise RuntimeError('Candidate connected to a later host-owned listener inside its IPC range')
+            with socket.create_connection(host_after.getsockname(), timeout=3):
+                peer, _ = host_after.accept()
+                peer.close()
         response = execute(['/usr/bin/curl', '-fsS', '--max-time', '5', f'http://127.0.0.1:{port}/fixture'])
         if response.returncode or response.stdout != 'local broker':
             raise RuntimeError(f'Candidate could not reach its broker ({response.returncode}): {response.stderr}')
@@ -476,7 +489,8 @@ int main(int argc, char **argv) {
         if execute(['/usr/bin/touch', str(temporary / 'built')]).returncode:
             raise RuntimeError('Candidate cannot write a build output')
         print(
-            'Hosted PF and Seatbelt passed. The worker reached its broker and created output. '
+            'Hosted PF and Seatbelt passed. Trusted localhost remained reachable. '
+            'The worker reached its broker and created output. '
             'Seatbelt denied the host control plane, private files, and sudo.'
         )
 
