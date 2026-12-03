@@ -130,6 +130,22 @@ function safeFailure(host, phase, error) {
   return Object.assign(new Error(reason), {code: error?.cause?.code || error?.code});
 }
 
+// Retain useful provider diagnostics without copying signed URLs, response bodies,
+// or arbitrary headers into CI logs. This supplements, never replaces, the warning.
+function httpEvidence(data, attempt, started) {
+  const evidence = {attempt, status: data.status, startedAt: new Date(started).toISOString(),
+    elapsedMs: Date.now() - started};
+  for (const [header, field, pattern] of [
+    ['x-ms-error-code', 'serviceErrorCode', /^[A-Za-z][A-Za-z0-9]{0,79}$/],
+    ['x-ms-request-id', 'serviceRequestId', /^[a-fA-F0-9-]{1,64}$/],
+    ['retry-after', 'retryAfterSeconds', /^[0-9]{1,8}$/],
+  ]) {
+    const value = data.headers.get(header);
+    if (value && pattern.test(value)) evidence[field] = value;
+  }
+  console.info(`Dependency cache HTTP evidence ${JSON.stringify(evidence)}`);
+}
+
 const downloadArchive = (url, options) => onHostedMac() ? requestGitHub(url, 'archive', options) : fetch(url, options);
 
 async function safeRestore(
@@ -166,9 +182,11 @@ async function safeRestore(
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid cache archive URL');
   for (let attempt = 1; attempt <= 5; attempt++) {
     let retryAfter = 0;
+    const started = Date.now();
     try {
       const data = await request(url, {redirect: 'error', signal: AbortSignal.timeout(15 * 60 * 1000)});
       if (!data.ok || !data.body) {
+        httpEvidence(data, attempt, started);
         const header = data.headers.get('retry-after');
         retryAfter = header === null ? 0 :
           /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
