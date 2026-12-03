@@ -4,13 +4,13 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, macos]
+        options: [linux, macos, codeload]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
 jobs:
   seatbelt:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'macos'
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && (inputs.platform == 'macos' || inputs.platform == 'codeload')
     runs-on: macos-15
     timeout-minutes: 5
     steps:
@@ -21,22 +21,28 @@ jobs:
         env:
           POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
           GITHUB_META_TOKEN: ${{ github.token }}
+          PROBE_KIND: ${{ inputs.platform }}
           PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443 repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
         run: |
           set -euo pipefail
           guard="$RUNNER_TEMP/darwin_guard.py"
-          probe="$RUNNER_TEMP/runner-control-plane-probe.py"
+          probe_name=runner-control-plane-probe.py
+          expected_probe=86d3e1a184e8d88084c6bc8cea9f559a6816eb2112f7ea02256986cebfcce362
+          if [[ "$PROBE_KIND" == codeload ]]; then
+            probe_name=codeload-probe.py
+            expected_probe=1338b078befb5a359dd069d0bc74c0e716a40126b0dd42b08c745352fed4aeb5
+          fi
+          probe="$RUNNER_TEMP/$probe_name"
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/runner-control-plane-probe.py" -o "$probe"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/$probe_name" -o "$probe"
           expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
-          expected_probe=86d3e1a184e8d88084c6bc8cea9f559a6816eb2112f7ea02256986cebfcce362
           test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
           # This branch executes only the trusted diagnostic, never candidate code.
           # Release PF when this bounded observation ends, even if a probe fails.
           trap 'sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules' EXIT
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1],"install"],check=True,timeout=120)' "$guard"
-          /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1]],check=True,timeout=60)' "$probe"
+          /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1]],check=True,timeout=120)' "$probe"
       # END generated network guard
   linux:
     if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux'
