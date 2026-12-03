@@ -1,9 +1,16 @@
-name: Diagnose macOS runner control-plane discovery
-on: [workflow_dispatch]
+name: Diagnose hosted runner control plane
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [linux, macos]
+        default: linux
+        required: true
 permissions: {contents: read, actions: read}
 jobs:
   seatbelt:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane'
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'macos'
     runs-on: macos-15
     timeout-minutes: 5
     steps:
@@ -31,3 +38,32 @@ jobs:
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1],"install"],check=True,timeout=120)' "$guard"
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1]],check=True,timeout=60)' "$probe"
       # END generated network guard
+  linux:
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Install the unchanged vendor policy
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1
+        with:
+          egress-policy: block
+          disable-telemetry: true
+          allowed-endpoints: api.github.com:443 github.com:443 raw.githubusercontent.com:443
+      # Diagnostic branch only: compare the vendor policy, then the exact custom
+      # guard, then remove only our guard. No candidate code or package clients run.
+      - name: Compare fresh runner connections across custom guard installation
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          POLICY_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/linux_guard.py"
+          probe="$RUNNER_TEMP/linux-control-plane-probe.py"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py" -o "$guard"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux-control-plane-probe.py" -o "$probe"
+          expected_guard=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
+          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected_guard"
+          expected_probe=5ceac3ed8cdffccb2c85afcf4621cc1a215e9747beec18fc8dee11555622f7d9
+          test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
+          sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 "$probe"

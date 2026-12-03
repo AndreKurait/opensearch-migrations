@@ -679,6 +679,12 @@
         "package"
       ]
     },
+    "macos-egress-check.yml/linux": {
+      "purposes": [
+        "github"
+      ],
+      "nativePrivileges": true
+    },
     "dependency-cache-retention.yml/retire": {
       "purposes": [
         "github"
