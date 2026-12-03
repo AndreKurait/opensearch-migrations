@@ -14,6 +14,8 @@ from moto import mock_aws
 from tests.utils import create_valid_cluster
 from urllib.parse import parse_qsl, urlsplit
 import requests
+import subprocess
+import traceback
 
 
 @pytest.fixture(scope="function")
@@ -383,7 +385,7 @@ def test_run_benchmark_executes_correctly_no_auth(mocker):
                                  " --pipeline=benchmark-only"
                                  " --test-mode --kill-running-processes --workload-params="
                                  "bulk_size:10,bulk_indexing_clients:1 "
-                                 "--client-options=verify_certs:false,use_ssl:true", shell=True)
+                                 "--client-options=verify_certs:false,use_ssl:true", shell=True, check=True)
 
 
 def test_run_benchmark_executes_correctly_sigv4_auth(mocker):
@@ -400,7 +402,7 @@ def test_run_benchmark_executes_correctly_sigv4_auth(mocker):
                                  "--client-options=verify_certs:false,use_ssl:true,"
                                  "amazon_aws_log_in:session,"
                                  "service:aoss,"
-                                 "region:eu-west-1", shell=True)
+                                 "region:eu-west-1", shell=True, check=True)
 
 
 def test_run_benchmark_executes_correctly_basic_auth_and_https(mocker):
@@ -419,7 +421,7 @@ def test_run_benchmark_executes_correctly_basic_auth_and_https(mocker):
                                  "bulk_size:10,bulk_indexing_clients:1 "
                                  "--client-options=use_ssl:true,"
                                  f"basic_auth_user:{auth_details['username']},"
-                                 f"basic_auth_password:{auth_details['password']}", shell=True)
+                                 f"basic_auth_password:{auth_details['password']}", shell=True, check=True)
 
 
 @pytest.mark.parametrize("method, endpoint, data, has_body", [
@@ -647,3 +649,33 @@ def test_invalid_basic_auth_secret_improper_fields(mocker):
         cluster.get_basic_auth_details()
     assert str(exc_info.value) == (f"Secret {secret_arn} is missing required key(s): username, password")
     mock_client.get_secret_value.assert_called_once_with(SecretId=secret_arn)
+
+
+def test_benchmark_cli_failure_stops_preparation(tmp_path, monkeypatch):
+    executable = tmp_path / "opensearch-benchmark"
+    executable.write_text("#!/bin/sh\nexit 17\n")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.delenv("CI_BENCHMARK_WORKLOADS", raising=False)
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        cluster.execute_benchmark_workload(workload="geonames")
+    assert error.value.returncode == 17
+
+
+def test_benchmark_failure_does_not_expose_basic_auth(tmp_path, monkeypatch, caplog):
+    executable = tmp_path / "opensearch-benchmark"
+    executable.write_text("#!/bin/sh\nexit 17\n")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.delenv("CI_BENCHMARK_WORKLOADS", raising=False)
+    secret = "benchmark-password-canary"
+    cluster = create_valid_cluster(auth_type=AuthMethod.BASIC_AUTH,
+                                   details={"username": "admin", "password": secret})
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        cluster.execute_benchmark_workload(workload="geonames")
+    assert error.value.returncode == 17
+    assert "basic_auth_password:********" in error.value.cmd
+    assert secret not in repr(error.value)
+    assert secret not in caplog.text
+    assert secret not in "".join(traceback.format_exception(error.value))
