@@ -21,7 +21,7 @@ def public_ipv4(value):
         return None
 
 
-def ordered_rules(text):
+def ordered_rules(text, targets=None):
     rows = []
     fields = {'-o': 'interface', '-p': 'protocol', '--dport': 'port',
               '--uid-owner': 'uid', '--ctstate': 'state', '-j': 'target'}
@@ -32,6 +32,13 @@ def ordered_rules(text):
             continue
         if len(words) < 2 or words[0] != '-A' or words[1] not in {'OUTPUT', 'MIGRATIONS_EGRESS'}:
             continue
+        if targets is not None and '-d' in words and words.index('-d') + 1 < len(words):
+            try:
+                destination = ipaddress.ip_network(words[words.index('-d') + 1], strict=True)
+                if not any(ipaddress.ip_address(address) in destination for address in targets):
+                    continue
+            except ValueError:
+                continue
         row = {'index': index, 'chain': words[1]}
         for flag, key in fields.items():
             if flag not in words or words.index(flag) + 1 >= len(words):
@@ -79,7 +86,7 @@ def main():
     rules = {}
     for chain in ['OUTPUT', 'MIGRATIONS_EGRESS']:
         text = worker.command(['/usr/bin/sudo', '-n', '/usr/sbin/iptables', '-w', '2', '-S', chain])
-        rules[chain] = {'available': text is not None, 'orderedRules': ordered_rules(text)}
+        rules[chain] = {'available': text is not None, 'orderedRules': ordered_rules(text, addresses)}
     with ThreadPoolExecutor(max_workers=8) as executor:
         checks = list(executor.map(connect, sorted(addresses)))
     result = {'at': datetime.now(timezone.utc).isoformat(), 'uid': os.getuid(),

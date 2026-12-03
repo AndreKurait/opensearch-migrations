@@ -17,6 +17,14 @@ class ControlProbe(unittest.TestCase):
         self.assertNotIn('secret-canary', json.dumps(rows))
         self.assertNotIn('10.0.0.1', json.dumps(rows))
 
+    def test_peer_filter_preserves_order_and_untargeted_owner_rules(self):
+        rows = probe.ordered_rules(
+            '-A OUTPUT -d 140.82.112.21/32 -p tcp --dport 443 -j ACCEPT\n'
+            '-A OUTPUT -d 1.1.1.1/32 -p tcp --dport 443 -j ACCEPT\n'
+            '-A OUTPUT -m owner --uid-owner 1001 -j ACCEPT\n'
+            '-A OUTPUT -j MIGRATIONS_EGRESS\n', {'140.82.112.21'})
+        self.assertEqual([row['index'] for row in rows], [0, 2, 3])
+
     def test_only_public_numeric_ipv4_can_be_a_probe_target(self):
         self.assertEqual(probe.public_ipv4('::ffff:140.82.112.21'), '140.82.112.21')
         for value in ['127.0.0.1', '10.0.0.1', '169.254.169.254', 'secret.example', '::1']:
