@@ -1,4 +1,4 @@
-name: Observe Linux startup control-plane loss
+name: Compare Linux runtime connectivity before and after post-policy DNS
 'on':
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ env:
   node-version: 22.x
 jobs:
   startup:
-    if: github.ref == 'refs/heads/ci/diagnose-linux-startup-loss'
+    if: github.ref == 'refs/heads/ci/diagnose-linux-post-policy'
     permissions:
       contents: read
       actions: read
@@ -138,8 +138,44 @@ jobs:
     - name: Record startup phase after-checkout
       working-directory: ${{ runner.temp }}
       run: printf "%s\n" after-checkout > "$STARTUP_PHASE_FILE"
-    - name: Observe the original startup policy beyond the observed loss window
-      working-directory: ${{ runner.temp }}
-      run: "printf \"%s\\n\" observation-wait > \"$STARTUP_PHASE_FILE\"\npython3 - <<'PYWAIT'\nimport time\nfor minute in\
-        \ range(65):\n    print(f\"Passive observation minute {minute + 1}/65\", flush=True)\n    time.sleep(60)\nPYWAIT\n"
-    timeout-minutes: 75
+    - name: Measure fresh runtime TCP after custom policy installation
+      working-directory: ${{ github.workspace }}
+      run: python3 .github/actions/startup-observation/control_probe.py before
+    - name: Refresh the same runtime names after policy installation
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      with:
+        script: "const {execFile} = require('node:child_process');\nconst {promisify} = require('node:util');\nconst fs =\
+          \ require('node:fs/promises');\nconst path = require('node:path');\nconst run = promisify(execFile);\nconst hosts\
+          \ = new Set(['launch.actions.githubusercontent.com']);\nconst sources = {};\nfor (const name of ['ACTIONS_RUNTIME_URL',\
+          \ 'ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL']) {\n  if (!process.env[name]) continue;\n  const url = new URL(process.env[name]);\n\
+          \  if (url.protocol !== 'https:' || url.port || url.username || url.password ||\n      !/^(?:[a-z0-9-]+\\.)+(?:actions\\\
+          .githubusercontent\\.com|githubapp\\.com)$/.test(url.hostname))\n    throw new Error('Unrecognized action runtime\
+          \ service hostname');\n  sources[name] = url.hostname;\n  hosts.add(url.hostname);\n}\nconst query = 'import ipaddress,json,socket,sys;print(json.dumps(sorted({r[4][0]\
+          \ for r in socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM) if ipaddress.ip_address(r[4][0]).is_global})))';\n\
+          const results = await Promise.all([...hosts].map(async host => {\n  try {\n    const {stdout} = await run('/usr/bin/python3',\
+          \ ['-I', '-c', query, host], {\n      timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 65536,\n      env: {PATH:\
+          \ '/usr/bin:/bin'},\n    });\n    return {host, addresses: JSON.parse(stdout)};\n  } catch {\n    return {host,\
+          \ error: 'DNS_LOOKUP_FAILED'};\n  }\n}));\nawait fs.writeFile(path.join(process.env.RUNNER_TEMP, 'runtime-dns-metadata.json'),\n\
+          \  JSON.stringify({sources, results}), {mode: 0o600});\nif (!sources.ACTIONS_RUNTIME_URL || results.some(row =>\
+          \ row.error || !row.addresses.length))\n  throw new Error('Runtime DNS refresh incomplete; inspect the hostname-only\
+          \ report');\ncore.info(`Refreshed ${hosts.size} action-runtime DNS names under the existing policy.`);\n"
+    - name: Measure fresh runtime TCP immediately and after policy settles
+      working-directory: ${{ github.workspace }}
+      run: 'python3 .github/actions/startup-observation/control_probe.py after
+
+        sleep 10
+
+        python3 .github/actions/startup-observation/control_probe.py settled'
+    - name: Preserve independent paired connectivity evidence
+      if: always()
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      with:
+        script: "const fs = require('node:fs/promises');\nconst path = require('node:path');\nfor (const phase of ['before',\
+          \ 'after', 'settled']) {\n  const file = path.join(process.env.RUNNER_TEMP, `post-policy-${phase}.json`);\n  let\
+          \ data;\n  try { data = JSON.parse(await fs.readFile(file, 'utf8')); }\n  catch (error) { if (error.code === 'ENOENT')\
+          \ continue; throw error; }\n  const summary = 'Diagnostic connectivity metadata; not full CI verification.\\n\\\
+          n```json\\n' + JSON.stringify(data) + '\\n```';\n  if (Buffer.byteLength(summary) > 60000) throw new Error('Diagnostic\
+          \ exceeds check output bound');\n  await github.rest.checks.create({...context.repo, name: `Post-policy TCP ${phase}\
+          \ / ${context.runId}`, head_sha: context.sha,\n    status: 'completed', conclusion: 'neutral', output: {title: `Runtime\
+          \ connectivity ${phase}`, summary}});\n}\n"
+    timeout-minutes: 15
