@@ -34,7 +34,7 @@ spec:
             - name: CONTAINER_NAME
               value: {{ $container | quote }}
             - name: BLOB_ENDPOINT
-              value: {{ printf "http://%s.%s.svc.cluster.local:10000/%s" .Values.azureStorageConfiguration.localAzuriteEndpoint .Release.Namespace $account | quote }}
+              value: {{ printf "%s/%s" (include "migration.azuriteBaseEndpoint" .) $account | quote }}
             - name: ACCOUNT_KEY
               valueFrom:
                 secretKeyRef:
