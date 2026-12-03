@@ -429,7 +429,8 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
   if (typeof resolve !== 'function') throw new Error('An artifact resolver is required');
   // A resolver may return a restored file. Check digest-addressed OCI content before serving even a range.
   const verified = new Map();
-  const server = http.createServer(async (req, res) => {
+  const pending = new Set();
+  async function handle(req, res) {
     let resource, stage;
     try {
       if (buildkitCache && req.url.startsWith('/v2/buildkit-cache/') && await buildkitCache(req,res)) return;
@@ -592,16 +593,24 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
       }
       errorResponse(res, missing ? 503 : 502, 'UNAVAILABLE', missing ? `Missing published dependency ${canonicalKey(req.url)}` : 'Artifact unavailable');
     }
+  }
+  const server = http.createServer((req, res) => {
+    const operation = handle(req, res);
+    pending.add(operation);
+    operation.finally(() => pending.delete(operation));
   });
   await new Promise((accept, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => { server.removeListener('error', reject); accept(); });
   });
   const actualHost = host.includes(':') ? `[${host}]` : host;
-  return {url: `http://${actualHost}:${server.address().port}`, close: () => new Promise((accept, reject) => {
-    server.close(error => error ? reject(error) : accept());
+  return {url: `http://${actualHost}:${server.address().port}`, async close() {
+    const closed = new Promise((accept, reject) => server.close(error => error ? reject(error) : accept()));
     server.closeIdleConnections();
-  })};
+    await closed;
+    // Closed sockets do not imply that async handlers have finished using their backend.
+    await Promise.all(pending);
+  }};
 }
 
 function isPackageIndex(key) {

@@ -38,6 +38,42 @@ function get(base, key, method = 'GET', headers = {}) {
   });
 }
 
+test('closing the proxy waits for a disconnected request handler before closing its backend', async t => {
+  let entered, release, disconnected;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const peerClosed = new Promise(resolve => { disconnected = resolve; });
+  let finished = false;
+  const proxy = await startProxy({
+    resolve: async () => undefined,
+    async packageTransport(req, res) {
+      res.once('close', disconnected);
+      entered();
+      await gate;
+      finished = true;
+      return true;
+    },
+  });
+  let closing;
+  t.after(async () => {
+    release();
+    await (closing || proxy.close());
+  });
+  const client = http.get(proxy.url + '/maven/example.jar');
+  client.on('error', () => {});
+  t.after(() => client.destroy());
+  await started;
+  let closed = false;
+  closing = proxy.close().then(() => { closed = true; });
+  client.destroy();
+  await peerClosed;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  release();
+  await closing;
+  assert.equal(finished, true);
+});
+
 test('a client closing a verified response is reported separately from a cache failure', async t => {
   const dir = await scratch(t);
   const bytes = Buffer.alloc(8 * 1024 * 1024, 42);
