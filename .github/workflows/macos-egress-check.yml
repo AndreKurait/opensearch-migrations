@@ -44,7 +44,7 @@ jobs:
             action_dir="$GITHUB_WORKSPACE/.github/actions/codeload-java-probe"
             mkdir -p "$action_dir"
             curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/actions/codeload-java-probe/action.yml" -o "$action_dir/action.yml"
-            expected_action=JAVA_PROBE_SHA
+            expected_action=e4075f53b0ae161bb0c9612a24c3fb92ee633549ca4a079a7f03d9b0b82c9154
             test "$(shasum -a 256 "$action_dir/action.yml" | cut -d' ' -f1)" = "$expected_action"
             /usr/bin/python3 - <<'PY'
           import json
