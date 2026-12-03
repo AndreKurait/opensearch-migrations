@@ -8,8 +8,8 @@ import unittest
 
 
 HELPER = (
-    Path(__file__).resolve().parents[3]
-    / 'deployment/k8s/charts/aggregates/migrationAssistantWithArgo/templates/helpers/_s3Helper.tpl'
+    Path(__file__).resolve().parents[3] /
+    'deployment/k8s/charts/aggregates/migrationAssistantWithArgo/templates/helpers/_s3Helper.tpl'
 )
 
 
