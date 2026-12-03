@@ -43,6 +43,44 @@ jobs:
             ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
             ${{ !inputs.cache-only && 'azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443' || '' }}
             ${{ !inputs.cache-only && 'mirror.gcr.io:443 storage.googleapis.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443' || '' }}
+      - &enforce_runtime_dns
+        name: Refresh GitHub action runtime DNS before bootstrap
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const {execFile} = require('node:child_process');
+            const {promisify} = require('node:util');
+            const fs = require('node:fs/promises');
+            const path = require('node:path');
+            const run = promisify(execFile);
+            const hosts = new Set(['launch.actions.githubusercontent.com']);
+            const sources = {};
+            for (const name of ['ACTIONS_RUNTIME_URL', 'ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL']) {
+              if (!process.env[name]) continue;
+              const url = new URL(process.env[name]);
+              if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+                  !/^(?:[a-z0-9-]+\.)+(?:actions\.githubusercontent\.com|githubapp\.com)$/.test(url.hostname))
+                throw new Error('Unrecognized action runtime service hostname');
+              sources[name] = url.hostname;
+              hosts.add(url.hostname);
+            }
+            const query = 'import ipaddress,json,socket,sys;print(json.dumps(sorted({r[4][0] for r in socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM) if ipaddress.ip_address(r[4][0]).is_global})))';
+            const results = await Promise.all([...hosts].map(async host => {
+              try {
+                const {stdout} = await run('/usr/bin/python3', ['-I', '-c', query, host], {
+                  timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 65536,
+                  env: {PATH: '/usr/bin:/bin'},
+                });
+                return {host, addresses: JSON.parse(stdout)};
+              } catch {
+                return {host, error: 'DNS_LOOKUP_FAILED'};
+              }
+            }));
+            await fs.writeFile(path.join(process.env.RUNNER_TEMP, 'runtime-dns-metadata.json'),
+              JSON.stringify({sources, results}), {mode: 0o600});
+            if (!sources.ACTIONS_RUNTIME_URL || results.some(row => row.error || !row.addresses.length))
+              throw new Error('Runtime DNS refresh incomplete; inspect the hostname-only report');
+            core.info(`Refreshed ${hosts.size} action-runtime DNS names under the existing policy.`);
       - &enforce_native
         name: Enforce Linux network policy before candidate checkout
         shell: bash
@@ -138,6 +176,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - *network_1
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(vars.DEPENDENCY_PROXY_ENABLED == 'true')
@@ -212,6 +251,7 @@ jobs:
             codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 ingest.codecov.io:443 keybase.io:443
             ${{ !inputs.cache-only && 'azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443' || '' }}
             ${{ !inputs.cache-only && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443' || '' }}
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && !startsWith(matrix.py-project, 'migrationConsole/'))
@@ -326,6 +366,7 @@ jobs:
           disable-telemetry: true
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
+      - *enforce_runtime_dns
       - &enforce_unprivileged
         name: Enforce Linux network policy before candidate checkout
         shell: bash
@@ -355,6 +396,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - *network_3
+      - *enforce_runtime_dns
       - *enforce_unprivileged
       # END generated network guard
 
@@ -362,6 +404,10 @@ jobs:
         with: {persist-credentials: false}
       - name: Check every workflow against the repository network policy
         run: python3 .github/ci/network/render.py
+      - name: Test network guard and runtime DNS regressions
+        run: |
+          python3 -m unittest discover -s .github/ci/network -v
+          node --test .github/ci/network/runtime_dns.test.cjs
       - run: python3 -m unittest discover -s .github/ci/controller -v
       - run: python3 -m unittest discover -s .github/ci/aws -v
       - run: python3 -m unittest discover -s .github/ci/infra -v
@@ -373,6 +419,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - *network_1
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(vars.DEPENDENCY_PROXY_ENABLED == 'true')
@@ -429,6 +476,7 @@ jobs:
           allowed-endpoints: >-
             api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
             auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-west2-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 us-east4-docker.pkg.dev:443 us-east5-docker.pkg.dev:443 us-south1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -486,6 +534,7 @@ jobs:
             ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-west2-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 us-east4-docker.pkg.dev:443 us-east5-docker.pkg.dev:443 us-south1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
             ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.opensearch.org:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
             codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 ingest.codecov.io:443 keybase.io:443
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -615,6 +664,7 @@ jobs:
             ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 artifacts.opensearch.org:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
             codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443 ingest.codecov.io:443 keybase.io:443
             ${{ !inputs.cache-only && 'azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443' || '' }}
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(vars.DEPENDENCY_PROXY_ENABLED == 'true' && matrix.npm-project != './orchestrationSpecs')
@@ -685,6 +735,7 @@ jobs:
             ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
             ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-west2-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 us-east4-docker.pkg.dev:443 us-east5-docker.pkg.dev:443 us-south1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
             ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.elastic.co:443 artifacts.opensearch.org:443 download.elastic.co:443 charts.bitnami.com:443 kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443 opensearch-project.github.io:443' || '' }}
+      - *enforce_runtime_dns
       - *enforce_native
       - name: Require isolated execution for external fork code
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
@@ -738,6 +789,7 @@ jobs:
             api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
             objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
             docs.opensearch.org:443 opensearch.org:443 aws.amazon.com:443 docs.aws.amazon.com:443 docs.github.com:443 opensearch-project.github.io:443 www.apache.org:443
+      - *enforce_runtime_dns
       - *enforce_unprivileged
       # END generated network guard
 
@@ -775,6 +827,7 @@ jobs:
             api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
             ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
             ${{ !inputs.cache-only && 'registry.terraform.io:443 releases.hashicorp.com:443 releases.hashicorp.com:80 registry.opentofu.org:443' || '' }}
+      - *enforce_runtime_dns
       - *enforce_unprivileged
       # END generated network guard
 
@@ -791,6 +844,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - *network_9
+      - *enforce_runtime_dns
       - *enforce_unprivileged
       # END generated network guard
 
@@ -827,6 +881,7 @@ jobs:
           objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
           repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
           binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443
+    - *enforce_runtime_dns
     - *enforce_unprivileged
     # END generated network guard
 
@@ -856,6 +911,7 @@ jobs:
           ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }}
           ${{ !inputs.cache-only && 'binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443' || '' }}
           ${{ !inputs.cache-only && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443 cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443 prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443 mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443 us-west1-docker.pkg.dev:443 us-west2-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443 us-east4-docker.pkg.dev:443 us-east5-docker.pkg.dev:443 us-south1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443' || '' }}
+    - *enforce_runtime_dns
     - *enforce_native
     - name: Require isolated execution for external fork code
       if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)

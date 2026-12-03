@@ -15,6 +15,24 @@ JOB = re.compile(r'^  ([\w-]+):[ \t]*(?:#.*)?$', re.M)
 START = '# BEGIN generated network guard'
 END = '# END generated network guard'
 BASE = '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}'
+RUNTIME_DNS_ACTION = 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
+
+
+def runtime_dns(definitions):
+    key = 'runtime_dns'
+    anchor = 'enforce_' + key
+    if key in definitions[1]:
+        return '- *' + anchor
+    definitions[1].add(key)
+    script = (HERE / 'runtime_dns.js').read_text().rstrip()
+    return '\n'.join([
+        '- &' + anchor,
+        '  name: Refresh GitHub action runtime DNS before bootstrap',
+        '  uses: ' + RUNTIME_DNS_ACTION,
+        '  with:',
+        '    script: |',
+        *['      ' + line for line in script.splitlines()],
+    ])
 
 
 def bootstrap(file, native, platform):
@@ -94,7 +112,7 @@ def guard(job, definitions):
         definitions[1].add(kind)
         bits = bootstrap('linux_guard.py', native, 'Linux').splitlines()
         second = '\n'.join(['- &enforce_' + kind, '  ' + bits[0][2:], *bits[1:]])
-    parts = [first, second]
+    parts = [first, runtime_dns(definitions), second]
     if 'unreviewedForkSandbox' in job:
         works = job['unreviewedForkSandbox']
         parts += [
