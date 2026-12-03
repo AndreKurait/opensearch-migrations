@@ -39,6 +39,31 @@ class PassiveEvidence(unittest.TestCase):
         self.assertEqual(bounded[-1]['index'], 14)
         self.assertLessEqual(len(json.dumps(bounded)), 56000)
 
+    def test_dns_report_never_copies_urls_tokens_unknown_fields_or_private_addresses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'runtime-dns-metadata.json'
+            file.write_text(json.dumps({
+                'token': 'secret-canary',
+                'sources': {'ACTIONS_RUNTIME_URL': 'pipelines.actions.githubusercontent.com',
+                            'ACTIONS_RUNTIME_TOKEN': 'secret-canary'},
+                'results': [
+                    {'host': 'pipelines.actions.githubusercontent.com',
+                     'addresses': ['140.82.112.21', '127.0.0.1'], 'url': 'https://secret-canary'},
+                    {'host': 'broker.actions.githubusercontent.com', 'error': 'DNS_LOOKUP_FAILED'},
+                    {'host': 'secret-canary.example', 'error': 'secret-canary'},
+                ],
+            }))
+            result = worker.dns_report(file)
+            self.assertTrue(result['available'])
+            self.assertEqual(len(result['results']), 2)
+            self.assertEqual(result['results'][0]['addresses'], ['140.82.112.21'])
+            self.assertEqual(result['results'][1]['error'], 'DNS_LOOKUP_FAILED')
+            self.assertNotIn('secret-canary', json.dumps(result))
+            self.assertNotIn('127.0.0.1', json.dumps(result))
+            alias = Path(directory) / 'alias'
+            alias.symlink_to(file)
+            self.assertEqual(worker.dns_report(alias), {'available': False})
+
     def test_local_commands_do_not_inherit_runtime_credentials(self):
         with patch.dict(os.environ, {'STARTUP_OBSERVATION_TOKEN': 'secret-canary'}), \
                 patch.object(subprocess, 'run', return_value=Mock(returncode=0, stdout='ok')) as run:

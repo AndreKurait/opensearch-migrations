@@ -29,7 +29,8 @@ const {setTimeout: delay} = require('node:timers/promises');
   const log = await fs.open(path.join(dir, 'private-worker.log'), 'wx', 0o600);
   const child = spawn('/usr/bin/python3', ['-I', path.join(__dirname, 'worker.py'), dir], {
     detached: true, stdio: ['ignore', log.fd, log.fd],
-    env: {PATH: '/usr/bin:/bin:/usr/sbin:/sbin', STARTUP_OBSERVATION_TOKEN: process.env.STARTUP_OBSERVATION_TOKEN || ''},
+    env: {PATH: '/usr/bin:/bin:/usr/sbin:/sbin', RUNNER_TEMP: process.env.RUNNER_TEMP,
+      STARTUP_OBSERVATION_TOKEN: process.env.STARTUP_OBSERVATION_TOKEN || ''},
   });
   child.unref();
   await log.close();

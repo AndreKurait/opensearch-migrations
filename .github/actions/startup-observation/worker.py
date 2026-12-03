@@ -69,6 +69,39 @@ def bounded_history(rows):
     return chosen
 
 
+def dns_report(file):
+    try:
+        if file.is_symlink() or file.stat().st_size > 65536:
+            return {'available': False}
+        data = json.loads(file.read_text())
+        hostname = re.compile(r'(?:[a-z0-9-]+\.)+(?:actions\.githubusercontent\.com|githubapp\.com)')
+
+        def valid(value):
+            return isinstance(value, str) and hostname.fullmatch(value)
+
+        sources = {key: host for key, host in data.get('sources', {}).items()
+                   if key in {'ACTIONS_RUNTIME_URL', 'ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL'} and valid(host)}
+        results = []
+        for row in data.get('results', [])[:16]:
+            if not isinstance(row, dict) or not valid(row.get('host')):
+                continue
+            addresses = []
+            for value in row.get('addresses', [])[:16]:
+                try:
+                    address = ipaddress.ip_address(value)
+                    if address.is_global:
+                        addresses.append(str(address))
+                except ValueError:
+                    continue
+            safe = {'host': row['host'], 'addresses': addresses}
+            if row.get('error') == 'DNS_LOOKUP_FAILED':
+                safe['error'] = 'DNS_LOOKUP_FAILED'
+            results.append(safe)
+        return {'available': True, 'sources': sources, 'results': results}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {'available': False}
+
+
 def snapshot(directory):
     action = Path(__file__).resolve().parent
     guard = runpy.run_path(str(action / '../../ci/network/linux_guard.py'))
@@ -106,6 +139,7 @@ def snapshot(directory):
         'processes': process_rows(values['processes']), 'connections': connection_rows(values['connections']),
         'agent': (values['agent'] or '').strip() if (values['agent'] or '').strip() in {
             'active', 'inactive', 'failed', 'activating', 'deactivating'} else 'unavailable',
+        'dnsReport': dns_report(Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'runtime-dns-metadata.json'),
         'firewall': {
             'available': values['rules'] is not None, 'pairCount': len(pairs), 'pairs': pairs[:512],
             'pairsTruncated': len(pairs) > 512,
