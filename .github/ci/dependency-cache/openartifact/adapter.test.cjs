@@ -26,7 +26,7 @@ async function setup(options = {}) {
   const adapter = await startAdapter({...options, tempDirectory: dir});
   open.push(adapter);
   const signer = jobSigner(adapter.credentials, adapter.region);
-  async function send(method, key = '', {query = {}, headers = {}, body, transmittedBody, signingDate} = {}) {
+  async function send(method, key = '', {query = {}, headers = {}, body, transmittedBody, signingDate, signal} = {}) {
     const u = new URL(adapter.url + '/' + adapter.bucket + '/' + key);
     for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
     const signed = await signer.sign(
@@ -41,7 +41,7 @@ async function setup(options = {}) {
       },
       {signingDate},
     );
-    return fetch(u, {method, headers: signed.headers, body: transmittedBody ?? body});
+    return fetch(u, {method, headers: signed.headers, body: transmittedBody ?? body, signal});
   }
   return {adapter, send};
 }
@@ -141,6 +141,52 @@ test('an early reader disconnect is counted separately and leaves the verified o
   assert.equal(sum(Buffer.from(await (await send('GET', key)).arrayBuffer())), digest);
   assert.equal(adapter.metrics.restores, 1);
 });
+for (const [closing, broken] of [[false, false], [true, false], [true, true]]) {
+  test(`a disconnected reader awaiting restoration is drained (closing: ${closing}, broken: ${broken})`, async () => {
+    const bytes = Buffer.from('verified payload');
+    const digest = sum(bytes);
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const {send, adapter} = await setup({
+      entries: [{key: 'fixture', size: bytes.length, digest}],
+      async materialize(_, destination) {
+        entered();
+        await gate;
+        if (broken) throw Object.assign(new Error('disk failure'), {code: 'EIO'});
+        await fs.writeFile(destination, bytes);
+      },
+    });
+    const controller = new AbortController();
+    const response = send('GET', blobKey(digest), {signal: controller.signal});
+    await started;
+    let stopped;
+    try {
+      controller.abort();
+      await assert.rejects(response, {name: 'AbortError'});
+      // Allow the loopback server to observe the closed peer before restoration resumes.
+      await sleep(10);
+      if (closing) stopped = adapter.close();
+    } finally {
+      release();
+    }
+    if (stopped) await stopped;
+    for (let i = 0; i < 100 && !adapter.metrics.clientDisconnects && !Object.keys(adapter.metrics.errors).length; i++)
+      await sleep(10);
+    if (broken) {
+      assert.equal(adapter.metrics.clientDisconnects, 0);
+      assert.equal(adapter.metrics.errors.InternalError, 1);
+      assert.equal(adapter.metrics.internalErrors['before-response/EIO'], 1);
+    } else {
+      assert.equal(adapter.metrics.clientDisconnects, 1, JSON.stringify({
+        errors: adapter.metrics.errors, internalErrors: adapter.metrics.internalErrors,
+      }));
+      assert.deepEqual(adapter.metrics.errors, {});
+      assert.deepEqual(adapter.metrics.internalErrors, {});
+      if (!closing) assert.equal(await (await send('GET', blobKey(digest))).text(), bytes.toString());
+    }
+  });
+}
 test('a local file read failure remains a storage error', async () => {
   const bytes = Buffer.from('verified content');
   const digest = sum(bytes);

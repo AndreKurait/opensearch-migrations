@@ -231,6 +231,10 @@ async function startAdapter(options = {}) {
     }
     metrics.gets++;
     const file = await store.get(key);
+    if (res.destroyed) {
+      metrics.clientDisconnects++;
+      return;
+    }
     res.writeHead(requested ? 206 : 200, headers);
     try {
       await pipeline(createReadStream(file.path, requested || {}), res);
@@ -246,9 +250,10 @@ async function startAdapter(options = {}) {
     }
     metrics.bytesServed += size;
   }
+  const pending = new Set();
   const server = http.createServer({maxHeaderSize: 32768}, (req, res) => {
     active++;
-    handle(req, res)
+    const operation = handle(req, res)
       .catch((error) => {
         const code = error.status ? error.code : 'InternalError';
         metrics.errors[code] = (metrics.errors[code] || 0) + 1;
@@ -264,7 +269,11 @@ async function startAdapter(options = {}) {
         }
         xml(res, error.status || 500, `<Error>${tag('Code', code)}${tag('Message', code)}</Error>`);
       })
-      .finally(() => active--);
+      .finally(() => {
+        active--;
+        pending.delete(operation);
+      });
+    pending.add(operation);
   });
   server.requestTimeout = 120000;
   server.headersTimeout = 15000;
@@ -294,6 +303,7 @@ async function startAdapter(options = {}) {
       const closing = new Promise((resolve) => server.close(resolve));
       server.closeIdleConnections();
       await closing;
+      await Promise.all(pending);
       await store.close();
     },
   };
