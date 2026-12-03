@@ -35,7 +35,7 @@ jobs:
       HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
     - name: Preserve passive startup and runner evidence
-      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@9a63ece4c86f5773fb5ebdf6cf6ea62b6eb7765e
+      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@3754a083e2ec07a33322f1503ca53e6237ac83f9
       env:
         STARTUP_OBSERVATION_TOKEN: ${{ github.token }}
     - name: Restrict runner and container egress
