@@ -208,7 +208,7 @@ def local_ipc():
              'no state\n'
              f'block return-rst out quick on lo0 proto tcp user {GUEST_UID}\n'
              f'pass out quick on lo0 inet proto tcp to 127.0.0.1 user != {GUEST_UID} '
-             'tag migrations_trusted_local no state\n'
+             'tag migrations_trusted_local keep state\n'
              'pass in quick on lo0 inet proto tcp to 127.0.0.1 '
              'tagged migrations_trusted_local keep state\n'
              # The actual broker can bind within the ephemeral range, unlike the fixture broker.
