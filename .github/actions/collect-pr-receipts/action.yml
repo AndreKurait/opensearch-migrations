@@ -1,0 +1,5 @@
+name: Collect public PR dependency requests
+description: Stage bounded public dependency requests using the action's cache runtime grant.
+runs:
+  using: node24
+  main: collect.cjs

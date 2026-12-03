@@ -12,6 +12,12 @@ async function main() {
   const {GITHUB_REPOSITORY: repo, SOURCE_ID: run, SOURCE_ATTEMPT: attempt} = process.env;
   if (!/^\d+$/.test(run) || !/^\d+$/.test(attempt)) throw new Error('Invalid source run');
   const api = `repos/${repo}/actions`;
+  const source = JSON.parse((await exec('gh', ['api', `${api}/runs/${run}/attempts/${attempt}`])).stdout);
+  if (source.repository?.full_name !== repo || source.event !== 'pull_request' ||
+      source.status !== 'completed' || source.run_attempt !== Number(attempt) ||
+      !['CI', 'Local Integ Tests'].includes(source.name)) {
+    throw new Error('Source must be a completed PR CI or local integration run');
+  }
   const {stdout} = await exec('gh', ['api', '--paginate', '--slurp', `${api}/runs/${run}/artifacts?per_page=100`]);
   const names = new RegExp(`^public-dependency-misses-${attempt}-[0-9a-f-]{36}$`);
   const rows = JSON.parse(stdout).flatMap(page => page.artifacts).filter(a => names.test(a.name) && !a.expired);
