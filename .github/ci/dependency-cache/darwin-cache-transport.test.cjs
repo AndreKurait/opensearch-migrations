@@ -33,3 +33,46 @@ test('macOS cache responses preserve Retry-After for the archive backoff policy'
   assert.equal(response.headers.get('retry-after'), '120');
   assert.equal(await response.text(), 'temporarily unavailable');
 });
+
+test('cache DNS completes asynchronously so an unreachable address can retry safely', async t => {
+  const original = childProcess.execFile;
+  const authorize = () => assert.fail('Use the promisified route helper');
+  authorize[promisify.custom] = async () => ({stdout: '2001:db8::1\n192.0.2.1\n'});
+  childProcess.execFile = authorize;
+  const modulePath = require.resolve('./darwin-cache-transport.cjs');
+  delete require.cache[modulePath];
+  t.after(() => {
+    childProcess.execFile = original;
+    delete require.cache[modulePath];
+  });
+  let attempts = 0;
+  t.mock.method(https, 'request', (url, options) => {
+    const request = new EventEmitter();
+    request.end = () => {};
+    let constructing = true;
+    options.lookup(url.hostname, {}, (error, address, family) => {
+      assert.equal(constructing, false, 'lookup must not fail inside the TLS constructor');
+      assert.ifError(error);
+      assert.equal(options.servername, url.hostname);
+      if (++attempts === 1) {
+        assert.equal(address, '2001:db8::1');
+        assert.equal(family, 6);
+        request.emit('error', Object.assign(new Error('No IPv6 route'), {code: 'ENETUNREACH'}));
+      } else {
+        assert.equal(address, '192.0.2.1');
+        assert.equal(family, 4);
+        const response = new PassThrough();
+        response.statusCode = 200;
+        response.headers = {'content-type': 'application/octet-stream'};
+        request.emit('response', response);
+        response.end('verified fixture');
+      }
+    });
+    constructing = false;
+    return request;
+  });
+  const {requestGitHub} = require('./darwin-cache-transport.cjs');
+  const response = await requestGitHub(new URL('https://cache.example.invalid/archive'), 'archive');
+  assert.equal(await response.text(), 'verified fixture');
+  assert.equal(attempts, 2);
+});

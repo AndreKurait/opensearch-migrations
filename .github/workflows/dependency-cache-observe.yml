@@ -1,21 +1,34 @@
 name: Observe main dependency workers
 on:
+  workflow_dispatch:
+    inputs:
+      source-run:
+        description: Completed PR workflow run whose public dependency receipts should be retried
+        required: true
+        type: string
+      source-attempt:
+        description: Source workflow attempt
+        required: true
+        default: '1'
+        type: string
   workflow_run:
     workflows: [CI, Local Integ Tests, Dependency cache protocol check, Generate workflow schema standalone]
     types: [in_progress, completed]
 permissions: {}
 concurrency:
-  group: cache-observer-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  group: cache-observer-${{ inputs.source-run || github.event.workflow_run.id }}-${{ inputs.source-attempt || github.event.workflow_run.run_attempt }}
   queue: max
 jobs:
   observe:
     if: >-
       github.repository == 'AndreKurait/opensearch-migrations' && vars.DEPENDENCY_PROXY_ENABLED == 'true' &&
-      ((github.event.workflow_run.event == 'pull_request' && github.event.action == 'completed' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event.workflow_run.event == 'pull_request' && github.event.action == 'completed' &&
          contains(fromJSON('["CI","Local Integ Tests"]'), github.event.workflow_run.name)) ||
        (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository &&
         contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event.workflow_run.event))) &&
-      (vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      (vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event.workflow_run.event == 'workflow_dispatch' ||
+       github.event_name == 'workflow_dispatch') &&
       github.event.workflow_run.conclusion != 'skipped'
     cache-mode: write
     runs-on: ubuntu-24.04
@@ -50,17 +63,18 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
+      - name: Install receipt collector dependencies
+        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
+        run: npm ci --prefix .github/ci/dependency-cache --ignore-scripts --no-audit --no-fund
       - name: Collect public dependency requests from completed PR checks
-        if: github.event.workflow_run.event == 'pull_request'
+        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
+        uses: ./.github/actions/collect-pr-receipts
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_ID: ${{ github.event.workflow_run.id }}
-          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: |
-          npm ci --prefix .github/ci/dependency-cache --ignore-scripts --no-audit --no-fund
-          node .github/ci/dependency-cache/pr-receipts.cjs
+          SOURCE_ID: ${{ inputs.source-run || github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ inputs.source-attempt || github.event.workflow_run.run_attempt }}
       - name: Publish newly completed main workers
-        if: github.event.workflow_run.event != 'pull_request'
+        if: github.event_name != 'workflow_dispatch' && github.event.workflow_run.event != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_ID: ${{ github.event.workflow_run.id }}
