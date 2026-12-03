@@ -61,7 +61,8 @@ async function serve(store, mode, body, packageTransport) {
     }
     const catalog = store.metadataCatalog || (mode === 'read' && store.entries
       ? require('./github-store.cjs').manifestLookup(store.entries) : undefined);
-    proxy = await startProxy({resolve: key => store.resolve(key), catalog, observeMetadata: store.observeMetadata, packageTransport, buildCache, buildkitCache});
+    proxy = await startProxy({resolve: key => store.resolve(key), catalog, observeMetadata: store.observeMetadata,
+      packageTransport: packageTransport?.handle, buildCache, buildkitCache});
     clients = await setupClients({url: proxy.url, mode});
     if (buildCache) {
       clients.env.CI_GRADLE_BUILD_CACHE_URL = `${proxy.url}/gradle-build-cache/`;
@@ -75,7 +76,10 @@ async function serve(store, mode, body, packageTransport) {
           if (buildCache) console.log(`Gradle remote cache ${JSON.stringify(buildCache.metrics)}`);
           await buildCache?.close();
           if (buildkitDir) await fs.rm(buildkitDir, {recursive:true, force:true});
-        } finally { await store.close(); }
+        } finally {
+          // The adapter can still be reading verified files owned by the backing reader.
+          try { await packageTransport?.close(); } finally { await store.close(); }
+        }
       }
     }
   }
