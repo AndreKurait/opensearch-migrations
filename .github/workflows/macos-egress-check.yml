@@ -1,11 +1,11 @@
-name: Verify macOS workflow network policy
+name: Diagnose macOS runner control-plane discovery
 on: [workflow_dispatch]
 permissions: {contents: read, actions: read}
 jobs:
   seatbelt:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       # BEGIN generated network guard
       - name: Enforce macOS network policy before candidate checkout
@@ -18,33 +18,16 @@ jobs:
         run: |
           set -euo pipefail
           guard="$RUNNER_TEMP/darwin_guard.py"
+          probe="$RUNNER_TEMP/runner-control-plane-probe.py"
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/runner-control-plane-probe.py" -o "$probe"
           expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
-          /usr/bin/python3 "$guard" install
+          expected_probe=86d3e1a184e8d88084c6bc8cea9f559a6816eb2112f7ea02256986cebfcce362
+          test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
+          # This branch executes only the trusted diagnostic, never candidate code.
+          # Release PF when this bounded observation ends, even if a probe fails.
+          trap 'sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules' EXIT
+          /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1],"install"],check=True,timeout=120)' "$guard"
+          /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1]],check=True,timeout=60)' "$probe"
       # END generated network guard
-      - name: Verify candidate network, filesystem, and process boundaries
-        run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" fixture
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: {node-version: '22.x'}
-      - uses: ./.github/actions/install-dependency-toolkit
-        env: {CI_DEPENDENCY_STRICT_READ: '1'}
-      - uses: ./.github/actions/dependency-cache
-        env: {CI_DEPENDENCY_STRICT_READ: '1'}
-        with: {mode: read, catalog-token: '${{ github.token }}'}
-      - name: Fetch and verify the pinned platform-specific Corretto JDK
-        id: corretto
-        run: node .github/ci/dependency-cache/corretto.cjs
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with:
-          distribution: jdkfile
-          java-version: ${{ steps.corretto.outputs.java-version }}
-          jdkFile: ${{ steps.corretto.outputs.archive }}
-      - name: Compile and execute Java with the repository wrapper in Seatbelt
-        env: {CI_DEPENDENCY_TEST_SOURCE: '${{ github.workspace }}'}
-        run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" gradle-fixture
-      - name: Release the fixture firewall after candidate execution
-        if: always()
-        run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
