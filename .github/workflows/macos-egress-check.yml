@@ -4,15 +4,15 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, macos, codeload]
+        options: [linux, macos, codeload, java]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
 jobs:
   seatbelt:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && (inputs.platform == 'macos' || inputs.platform == 'codeload')
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform != 'linux'
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: ${{ inputs.platform == 'java' && 8 || 5 }}
     steps:
       # BEGIN generated network guard
       - name: Enforce macOS network policy before candidate checkout
@@ -38,12 +38,46 @@ jobs:
           expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_probe"
+          if [[ "$PROBE_KIND" == java ]]; then
+            # Local composite actions are expanded when their step starts, after
+            # PF is installed. A top-level remote uses step would prefetch too early.
+            action_dir="$GITHUB_WORKSPACE/.github/actions/codeload-java-probe"
+            mkdir -p "$action_dir"
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/actions/codeload-java-probe/action.yml" -o "$action_dir/action.yml"
+            expected_action=JAVA_PROBE_SHA
+            test "$(shasum -a 256 "$action_dir/action.yml" | cut -d' ' -f1)" = "$expected_action"
+            /usr/bin/python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          root = Path(os.environ["GITHUB_WORKSPACE"]).parent.parent / "_actions/actions/setup-java"
+          if root.exists():
+              raise RuntimeError("Java action was already cached; download observation would be inconclusive")
+          cached = Path(os.environ["RUNNER_TOOL_CACHE"]) / "Java_Temurin-Hotspot_jdk"
+          if not any((version / "arm64").is_dir() and (version / "arm64.complete").is_file()
+                     for version in cached.glob("21.*")):
+              raise RuntimeError("Requires preinstalled Temurin 21; this probe must not download a JDK")
+          workers = []
+          for line in subprocess.check_output(["/bin/ps", "-ax", "-o", "uid=", "-o", "comm="], text=True).splitlines():
+              parts = line.split(None, 1)
+              if len(parts) == 2 and Path(parts[1]).name in ("Runner.Worker", "Runner.Listener"):
+                  workers.append({"uid": int(parts[0]), "process": Path(parts[1]).name})
+          print("Java runner diagnostic " + json.dumps({"shellUid": os.getuid(), "workers": workers}))
+          PY
+          fi
           # This branch executes only the trusted diagnostic, never candidate code.
           # Release PF when this bounded observation ends, even if a probe fails.
-          trap 'sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules' EXIT
+          trap 'if [[ "$PROBE_KIND" != java ]]; then sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules; fi' EXIT
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1],"install"],check=True,timeout=120)' "$guard"
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1]],check=True,timeout=120)' "$probe"
       # END generated network guard
+      - name: Download and execute the pinned nested Java action under PF
+        if: inputs.platform == 'java'
+        uses: ./.github/actions/codeload-java-probe
+      - name: Release the diagnostic firewall
+        if: always() && inputs.platform == 'java'
+        run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
   linux:
     if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux'
     runs-on: ubuntu-22.04
