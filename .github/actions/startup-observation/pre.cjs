@@ -8,7 +8,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 (async () => {
   if (process.platform !== 'linux' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
       process.env.GITHUB_REPOSITORY !== 'AndreKurait/opensearch-migrations' ||
-      process.env.GITHUB_REF !== 'refs/heads/ci/diagnose-linux22-startup' ||
+      process.env.GITHUB_REF !== 'refs/heads/ci/diagnose-linux22-fixed-agent' ||
       process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
     throw new Error('Requires the dedicated trusted startup diagnostic');
   const hosts = new Set();

@@ -11,7 +11,7 @@ async function execute(overrides = {}) {
   const errors = [];
   const process = {platform: 'linux', env: {RUNNER_ENVIRONMENT: 'github-hosted',
     GITHUB_REPOSITORY: 'AndreKurait/opensearch-migrations',
-    GITHUB_REF: 'refs/heads/ci/diagnose-linux22-startup', GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/ci/diagnose-linux22-fixed-agent', GITHUB_EVENT_NAME: 'workflow_dispatch',
     GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: 'a'.repeat(40), ...overrides}};
   const dependencies = {
     'node:fs/promises': {mkdtemp: async () => '/tmp/startup-observation-test',
