@@ -4,7 +4,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, linux-broker, linux-startup, linux-runtime, macos, codeload, java, java-prefetch, macos-long]
+        options: [linux, linux-broker, linux-startup, linux-runtime, linux-hydrate, macos, codeload, java, java-prefetch, macos-long]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
@@ -126,24 +126,83 @@ jobs:
           sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 "$probe"
 
   linux-startup:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && (inputs.platform == 'linux-startup' || inputs.platform == 'linux-runtime')
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && (inputs.platform == 'linux-startup' || inputs.platform == 'linux-runtime' || inputs.platform == 'linux-hydrate')
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     env:
-      OBSERVE_RUNTIME: ${{ inputs.platform == 'linux-runtime' && '1' || '' }}
+      OBSERVE_RUNTIME: ${{ (inputs.platform == 'linux-runtime' || inputs.platform == 'linux-hydrate') && '1' || '' }}
     steps:
       - name: Record vendor bootstrap without a source download
         working-directory: ${{ runner.temp }}
+        env:
+          PROBE_KIND: ${{ inputs.platform }}
         run: |
-          sudo -n /usr/bin/python3 -I - "$RUNNER_TEMP" <<'PY'
+          sudo -n /usr/bin/python3 -I - "$RUNNER_TEMP" "$PROBE_KIND" <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
           import datetime
+          import ipaddress
           import json
           from pathlib import Path
+          import re
           import subprocess
           import sys
 
+          # Generated unchanged from linux-startup-checkpoint.py; reader SHA256 914f3057642fa4bcba0241569987398bd00a6bbf7ce20f3aa31c398d08f04909
+          def runtime_events(proc_root=Path("/proc")):
+              """Retain service hostnames and event counts, never raw diagnostic log lines."""
+              roots = set()
+              for process in proc_root.iterdir():
+                  if not process.name.isdigit():
+                      continue
+                  try:
+                      executable = (process / "exe").resolve(strict=True)
+                  except OSError:
+                      continue
+                  if executable.name in ("Runner.Listener", "Runner.Worker"):
+                      roots.add(executable.parent.parent)
+              hosts, summaries = set(), []
+              markers = {
+                  "renewSuccess": "Successfully renew job",
+                  "renewError": "Catch exception during renew runner job",
+                  "renewRetryLimit": "Lock renewal has run out of retry",
+                  "requestTimeout": "The HTTP request timed out",
+              }
+              for root in roots:
+                  for pattern in ("Runner_*.log", "Worker_*.log"):
+                      for file in sorted((root / "_diag").glob(pattern))[-1:]:
+                          try:
+                              with file.open("rb") as stream:
+                                  head = stream.read(512 * 1024)
+                                  size = stream.seek(0, 2)
+                                  stream.seek(max(len(head), size - 512 * 1024))
+                                  text = (head + stream.read(512 * 1024)).decode("utf-8", errors="replace").replace("\\/", "/")
+                          except OSError:
+                              continue
+                          hosts.update(
+                              host.lower() for host in re.findall(r"https://([a-zA-Z0-9.-]+)", text)
+                              if host.lower().endswith((".actions.githubusercontent.com", ".githubapp.com"))
+                          )
+                          summaries.append({
+                              "file": file.name, "bytes": size,
+                              "sampledEventCounts": {name: text.count(marker) for name, marker in markers.items()},
+                          })
+              return {"serviceHosts": sorted(hosts), "diagnosticEvents": summaries}
+
+          def runtime_dns(host):
+              query = ("import json,socket,sys;print(json.dumps([r[4][0] for r in "
+                       "socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM)]))")
+              try:
+                  result = subprocess.run(
+                      ["/usr/bin/sudo", "-n", "-u", "runner", sys.executable, "-c", query, host],
+                      capture_output=True, text=True, timeout=8, check=True,
+                  )
+                  return sorted({value for value in json.loads(result.stdout) if ipaddress.ip_address(value).is_global})
+              except (OSError, ValueError, subprocess.SubprocessError):
+                  return []
+
           # This runs after the vendor pre-step, before any helper fetch or
-          # custom guard. No DNS priming, raw logs, credentials or environment.
+          # custom guard. Only linux-hydrate resolves the observed runtime hosts.
+          # No raw diagnostic logs, credentials or environment are retained.
           commands = {
               "vendorOutputRules": ["/usr/sbin/iptables", "-w", "5", "-S", "OUTPUT"],
               "establishedSockets": ["/usr/bin/ss", "-Htnp", "state", "established"],
@@ -152,7 +211,7 @@ jobs:
               "interfaces": ["/usr/sbin/ip", "-brief", "link"],
           }
           report = {"checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "scope": "Vendor pre-step only; no custom guard or explicit DNS resolution."}
+                    "scope": "Vendor pre-step only; optional explicit runtime DNS; no custom guard."}
           for name, argv in commands.items():
               try:
                   result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
@@ -162,6 +221,21 @@ jobs:
                   report[name] = {"observationTimedOut": True}
               except OSError as error:
                   report[name] = {"errorType": type(error).__name__}
+          if sys.argv[2] == "linux-hydrate":
+              runtime = runtime_events()
+              report["runtime"] = runtime
+              hosts = runtime["serviceHosts"][:32]
+              report["runtimeHostLimitReached"] = len(runtime["serviceHosts"]) > 32
+              with ThreadPoolExecutor(max_workers=4) as pool:
+                  report["runtimeDnsHydration"] = dict(zip(hosts, pool.map(runtime_dns, hosts)))
+              try:
+                  result = subprocess.run(commands["vendorOutputRules"], capture_output=True,
+                                          text=True, timeout=10)
+                  report["vendorOutputRulesAfterHydration"] = {
+                      "returncode": result.returncode, "stdout": result.stdout[:262144],
+                      "stderr": result.stderr[:4096]}
+              except (OSError, subprocess.SubprocessError) as error:
+                  report["vendorOutputRulesAfterHydration"] = {"errorType": type(error).__name__}
           directory = Path(sys.argv[1]) / "linux-bootstrap-checkpoints"
           directory.mkdir(exist_ok=True)
           (directory / "vendor-bootstrap.json").write_text(json.dumps(report, indent=2))
