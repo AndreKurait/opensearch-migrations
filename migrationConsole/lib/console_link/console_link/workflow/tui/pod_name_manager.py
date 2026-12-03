@@ -57,7 +57,7 @@ class PodNameManager:
             self._is_refresh_active = False
 
     def _finalize_resolve(self, new_names: Dict[str, str], worker_run_id: str) -> None:
-        if worker_run_id != self._app.current_run_id:
+        if not self._app.is_running or worker_run_id != self._app.current_run_id:
             return
 
         self.cache.update(new_names)
