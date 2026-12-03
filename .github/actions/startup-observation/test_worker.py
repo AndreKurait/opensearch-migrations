@@ -10,6 +10,22 @@ import worker
 
 
 class PassiveEvidence(unittest.TestCase):
+    def test_macos_runtime_dns_records_membership_without_network_authorization(self):
+        import ipaddress
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'config.json').write_text(json.dumps({
+                'runtimeHosts': ['broker.actions.githubusercontent.com']}))
+            with patch.object(worker, 'command', return_value=json.dumps(
+                    ['140.82.112.21', '20.85.130.105', '127.0.0.1'])) as call:
+                rows = worker.mac_runtime_dns(root, [ipaddress.ip_network('140.82.112.0/24')], True)
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(rows[0]['addresses'][0]['inAllowed443Table'])
+            self.assertFalse(rows[0]['addresses'][1]['inAllowed443Table'])
+            self.assertNotIn('127.0.0.1', json.dumps(rows))
+            self.assertTrue(all(c.args[0][:3] == ['/usr/bin/python3', '-I', '-c']
+                                for c in call.call_args_list))
+
     def test_process_arguments_and_paths_never_enter_evidence(self):
         rows = worker.process_rows(
             '1 0 501 1024 0.0 /private/secret-canary/bin/node\n'

@@ -179,6 +179,46 @@ def mac_connections(text):
     return sorted(rows, key=lambda r: r['name'] == 'node')[:40]
 
 
+def mac_runtime_dns(directory, networks, complete):
+    """Observe service DNS membership without authorizing addresses or opening TLS."""
+    try:
+        config = json.loads((directory / 'config.json').read_text())
+        hosts = config['runtimeHosts']
+        if not isinstance(hosts, list) or len(hosts) > 3:
+            return []
+        hosts = sorted(set(hosts) | {'api.github.com', 'broker.actions.githubusercontent.com'})
+        if any(not isinstance(host, str) or not re.fullmatch(
+                r'(?:[a-z0-9-]+\.)+(?:actions\.githubusercontent\.com|githubapp\.com)|api\.github\.com',
+                host) for host in hosts):
+            return []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    query = ('import json,socket,sys;'
+             'print(json.dumps(sorted({row[4][0] for row in '
+             'socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM)})))')
+
+    def resolve(host):
+        try:
+            result = command(['/usr/bin/python3', '-I', '-c', query, host])
+            values = json.loads(result) if result is not None else None
+            if not isinstance(values, list):
+                return {'host': host, 'error': 'DNS_LOOKUP_FAILED'}
+            addresses = []
+            for value in values:
+                address = ipaddress.ip_address(value)
+                if not address.is_global:
+                    continue
+                present = any(address.version == net.version and address in net for net in networks)
+                addresses.append({'address': str(address),
+                                  'inAllowed443Table': present if present or complete else None})
+            return {'host': host, 'addresses': addresses[:16]}
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            return {'host': host, 'error': 'DNS_LOOKUP_FAILED'}
+
+    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+        return list(pool.map(resolve, hosts))
+
+
 def mac_snapshot(directory):
     tasks = {
         'processes': ['/bin/ps', '-axo', 'pid=,ppid=,uid=,rss=,pcpu=,comm='],
@@ -212,6 +252,7 @@ def mac_snapshot(directory):
     return dict(at=datetime.now(timezone.utc).isoformat(), phase='passive-macos',
                 load=list(os.getloadavg()), diskAvailableBytes=stat.f_bavail * stat.f_frsize,
                 processes=process_rows(values['processes']), connections=peers,
+                runtimeDns=mac_runtime_dns(directory, networks, complete),
                 memory=(values['memory'] or '')[:1024],
                 firewall=dict(outer=(values['outer'] or '')[:4096],
                               ipc=(values['ipc'] or '')[:4096], stats=(values['stats'] or '')[:2048],
