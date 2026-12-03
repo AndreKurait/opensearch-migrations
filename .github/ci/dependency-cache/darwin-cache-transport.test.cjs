@@ -76,3 +76,28 @@ test('cache DNS completes asynchronously so an unreachable address can retry saf
   assert.equal(await response.text(), 'verified fixture');
   assert.equal(attempts, 2);
 });
+
+for (const [exitCode, expected] of [[71, 'CACHE_DNS_FAILED'], [72, 'CACHE_ROUTE_FAILED'],
+  [73, 'CACHE_ROUTE_POLICY_REJECTED'], [74, 'CACHE_HELPER_OS_FAILED'], [1, 'CACHE_HELPER_EXIT_1'],
+  ['ETIMEDOUT', 'ETIMEDOUT'], [undefined, 'CACHE_HELPER_FAILED']]) {
+  test(`route helper failure ${exitCode} retains only its safe class`, async t => {
+    const original = childProcess.execFile;
+    const authorize = () => assert.fail('Use the promisified route helper');
+    authorize[promisify.custom] = async () => {
+      throw Object.assign(new Error('secret-canary'), {code: exitCode,
+        stderr: 'Bearer secret-canary', stdout: 'https://secret-canary.invalid/?sig=secret-canary'});
+    };
+    childProcess.execFile = authorize;
+    const modulePath = require.resolve('./darwin-cache-transport.cjs');
+    delete require.cache[modulePath];
+    t.after(() => { childProcess.execFile = original; delete require.cache[modulePath]; });
+    t.mock.method(https, 'request', () => assert.fail('No TLS request after authorization fails'));
+    const {requestGitHub} = require(modulePath);
+    await assert.rejects(requestGitHub(new URL('https://cache.example.invalid/archive'), 'archive'), error => {
+      assert.equal(error.code, expected);
+      assert(!String(error).includes('secret-canary'));
+      assert(!JSON.stringify(error).includes('secret-canary'));
+      return true;
+    });
+  });
+}
