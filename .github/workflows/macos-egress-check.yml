@@ -4,7 +4,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, linux-broker, macos, codeload, java, java-prefetch, macos-long]
+        options: [linux, linux-broker, linux-startup, macos, codeload, java, java-prefetch, macos-long]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
@@ -87,7 +87,7 @@ jobs:
         if: always() && startsWith(inputs.platform, 'java')
         run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
   linux:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && startsWith(inputs.platform, 'linux')
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && (inputs.platform == 'linux' || inputs.platform == 'linux-broker')
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -124,6 +124,56 @@ jobs:
             test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = "$expected_broker"
           fi
           sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 "$probe"
+
+  linux-startup:
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux-startup'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch the immutable trusted diagnostic
+        working-directory: ${{ runner.temp }}
+        env:
+          POLICY_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          for file in linux_guard.py linux-control-plane-probe.py linux-startup-checkpoint.py; do
+            curl -fsSL --retry 3 --connect-timeout 10 --max-time 45 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/$file" -o "$RUNNER_TEMP/$file"
+          done
+          cd "$RUNNER_TEMP"
+          sha256sum --check <<'SUMS'
+          e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878  linux_guard.py
+          555470ca694f3305f866bafa952bf3844ac53e75b42a43ecdc34a160dfa6e856  linux-control-plane-probe.py
+          87a17557e9a985bf8ff809f803f344cf2892bbeeec4f1f55f60d6a708ae6a8ab  linux-startup-checkpoint.py
+          SUMS
+      - name: Install the unchanged vendor policy
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1
+        with:
+          egress-policy: block
+          disable-telemetry: true
+          allowed-endpoints: api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
+      - name: Record vendor-only numeric runner connectivity
+        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" vendor
+      - name: Preserve vendor checkpoint before guard installation
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-startup-${{ github.run_id }}-vendor
+          path: ${{ runner.temp }}/linux-startup-checkpoints/*.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Install and probe the unchanged custom guard
+        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" custom
+      - name: Preserve custom guard checkpoint
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-startup-${{ github.run_id }}-custom
+          path: ${{ runner.temp }}/linux-startup-checkpoints/*.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Release only the diagnostic custom guard
+        if: always()
+        run: sudo -n /usr/bin/env RUNNER_TEMP="$RUNNER_TEMP" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$RUNNER_TEMP/linux-startup-checkpoint.py" cleanup
 
   # Observation only: uploaded checkpoints require inspection; this does not run or verify a full build.
   long-macos:
