@@ -4,7 +4,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, linux-broker, linux-startup, macos, codeload, java, java-prefetch, macos-long]
+        options: [linux, linux-broker, linux-startup, linux-runtime, macos, codeload, java, java-prefetch, macos-long]
         default: linux
         required: true
 permissions: {contents: read, actions: read}
@@ -126,9 +126,11 @@ jobs:
           sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 "$probe"
 
   linux-startup:
-    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && inputs.platform == 'linux-startup'
+    if: github.ref == 'refs/heads/ci/diagnose-macos-control-plane' && (inputs.platform == 'linux-startup' || inputs.platform == 'linux-runtime')
     runs-on: ubuntu-22.04
     timeout-minutes: 8
+    env:
+      OBSERVE_RUNTIME: ${{ inputs.platform == 'linux-runtime' && '1' || '' }}
     steps:
       - name: Fetch the immutable trusted diagnostic
         working-directory: ${{ runner.temp }}
@@ -143,7 +145,7 @@ jobs:
           sha256sum --check <<'SUMS'
           e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878  linux_guard.py
           555470ca694f3305f866bafa952bf3844ac53e75b42a43ecdc34a160dfa6e856  linux-control-plane-probe.py
-          87a17557e9a985bf8ff809f803f344cf2892bbeeec4f1f55f60d6a708ae6a8ab  linux-startup-checkpoint.py
+          0384bd3a9636e1bb85b05dd24d80dca1b2cefc7b1f8ddb9c7819a00038de7eb4  linux-startup-checkpoint.py
           SUMS
       - name: Install the unchanged vendor policy
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1

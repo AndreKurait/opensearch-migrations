@@ -1,13 +1,70 @@
 """Trusted startup diagnostic: numeric peers only, without priming broker DNS."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import importlib.util
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+
+
+def runtime_events(proc_root=Path("/proc")):
+    """Retain service hostnames and event counts, never raw diagnostic log lines."""
+    roots = set()
+    for process in proc_root.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            executable = (process / "exe").resolve(strict=True)
+        except OSError:
+            continue
+        if executable.name in ("Runner.Listener", "Runner.Worker"):
+            roots.add(executable.parent.parent)
+    hosts, summaries = set(), []
+    markers = {
+        "renewSuccess": "Successfully renew job",
+        "renewError": "Catch exception during renew runner job",
+        "renewRetryLimit": "Lock renewal has run out of retry",
+        "requestTimeout": "The HTTP request timed out",
+    }
+    for root in roots:
+        for pattern in ("Runner_*.log", "Worker_*.log"):
+            for file in sorted((root / "_diag").glob(pattern))[-1:]:
+                try:
+                    with file.open("rb") as stream:
+                        head = stream.read(512 * 1024)
+                        size = stream.seek(0, 2)
+                        stream.seek(max(len(head), size - 512 * 1024))
+                        text = (head + stream.read(512 * 1024)).decode("utf-8", errors="replace").replace("\\/", "/")
+                except OSError:
+                    continue
+                hosts.update(
+                    host.lower() for host in re.findall(r"https://([a-zA-Z0-9.-]+)", text)
+                    if host.lower().endswith((".actions.githubusercontent.com", ".githubapp.com"))
+                )
+                summaries.append({
+                    "file": file.name, "bytes": size,
+                    "sampledEventCounts": {name: text.count(marker) for name, marker in markers.items()},
+                })
+    return {"serviceHosts": sorted(hosts), "diagnosticEvents": summaries}
+
+
+def runtime_dns(host):
+    query = ("import json,socket,sys;print(json.dumps([r[4][0] for r in "
+             "socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM)]))")
+    try:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", "-u", "runner", sys.executable, "-c", query, host],
+            capture_output=True, text=True, timeout=8, check=True,
+        )
+        return sorted({value for value in json.loads(result.stdout) if ipaddress.ip_address(value).is_global})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
 
 
 def load(name, filename):
@@ -52,6 +109,20 @@ def main():
             )
             report["originalProbeExit"] = result.returncode
             result.check_returncode()
+        if os.environ.get("OBSERVE_RUNTIME") == "1":
+            report["runtime"] = runtime_events()
+            # The original vendor/custom numeric snapshots above never prime DNS.
+            # Only after both have been preserved do we measure DNS-induced changes.
+            if args.phase == "custom":
+                hosts = report["runtime"]["serviceHosts"]
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    resolved = dict(zip(hosts, pool.map(runtime_dns, hosts)))
+                    targets = sorted(set(peers) | {address for values in resolved.values() for address in values})
+                    connections = list(pool.map(lambda address: probe.as_runner([address]), targets))
+                report["afterExplicitRuntimeDns"] = {
+                    "resolved": resolved, "numericConnections": connections,
+                    "policy": probe.snapshot(guard, targets),
+                }
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         failure = error
         report["errorType"] = type(error).__name__
