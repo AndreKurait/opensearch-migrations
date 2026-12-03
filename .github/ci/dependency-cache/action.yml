@@ -1,0 +1,5 @@
+name: Verify published benchmark cache pins
+description: Restore pinned benchmark fixtures with the Actions runtime cache credentials.
+runs:
+  using: node24
+  main: benchmark-pins-live.cjs

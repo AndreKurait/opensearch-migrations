@@ -65,10 +65,10 @@ jobs:
       env:
         CI_DEPENDENCY_STRICT_READ: '1'
     - name: Read real benchmark payloads through an aged normal cache reader
+      uses: ./.github/ci/dependency-cache
       env:
         INPUT_CATALOG_TOKEN: ${{ github.token }}
         CACHE_PROOF_OUTPUT: ${{ runner.temp }}/benchmark-cache-proof/result.json
-      run: node .github/ci/dependency-cache/benchmark-pins-live.cjs
     - name: Preserve fixture proof
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
