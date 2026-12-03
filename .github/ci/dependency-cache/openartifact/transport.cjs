@@ -55,7 +55,7 @@ function readModel(entries) {
 }
 
 async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowed = false, reportMiss = () => {} }) {
-  let stack, adapter, starting;
+  let stack, adapter, starting, closing;
   const observed = new Map();
   const published = new Map((reader?.entries || []).map((e) => [e.key, e]));
   async function start() {
@@ -147,12 +147,15 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
       }
       return output;
     },
-    async close() {
-      try {
-        await stack?.close();
-      } finally {
-        await adapter?.close();
-      }
+    close() {
+      // Both serve's ordered teardown and the service's fallback cleanup own this handle.
+      return closing ??= (async () => {
+        try {
+          await stack?.close();
+        } finally {
+          await adapter?.close();
+        }
+      })();
     },
     get metrics() { return adapter?.metrics; },
   };

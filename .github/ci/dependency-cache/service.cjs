@@ -97,7 +97,7 @@ async function service(mode, dir) {
           await closed;
         }
       },
-      packages?.handle,
+      packages,
     );
     if (mode === 'read') {
       const observations = cold ? cold.observations : [...misses].map(key => ({key, accessed: Date.now()}));
