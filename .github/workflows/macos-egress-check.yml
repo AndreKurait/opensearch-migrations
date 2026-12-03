@@ -145,7 +145,7 @@ jobs:
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/macos-long-control-plane-probe.py" -o "$probe"
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
-          test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = c5531f3143fbd2693c0ca0ce0d574b6c12cf809a8d744f4517820b11d5fede8c
+          test "$(shasum -a 256 "$probe" | cut -d' ' -f1)" = 62042519a7d83f853c90ae1d52b366dff1b5fd6be00a661f8a1a315aba7edef7
           /usr/bin/python3 "$probe" --guard "$guard" --directory "$RUNNER_TEMP/control-plane-checkpoints" --phase baseline
           /usr/bin/python3 -c 'import subprocess,sys; subprocess.run([sys.executable,sys.argv[1],"install"],check=True,timeout=120)' "$guard"
           /usr/bin/python3 "$probe" --guard "$guard" --directory "$RUNNER_TEMP/control-plane-checkpoints" --phase guarded

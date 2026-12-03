@@ -3,12 +3,14 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import datetime
 import importlib.util
 import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import subprocess
@@ -57,6 +59,70 @@ def output(args):
         return {"timedOut": True}
 
 
+def runtime_diagnostics(guard):
+    """Extract only public service hostnames, timestamps and known event counts."""
+    roots = set(guard.runner_roots())
+    processes = output(["/bin/ps", "-ax", "-o", "pid=", "-o", "comm="])
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    libproc.proc_pidpath.restype = ctypes.c_int
+    for line in processes.get("stdout", "").splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) != 2 or Path(fields[1]).name not in ("Runner.Listener", "Runner.Worker"):
+            continue
+        buffer = ctypes.create_string_buffer(4096)
+        if libproc.proc_pidpath(int(fields[0]), buffer, len(buffer)) > 0:
+            roots.add(Path(os.fsdecode(buffer.value)).parent.parent)
+    hosts, summaries = set(), []
+    markers = {
+        "renewSuccess": "Successfully renew job",
+        "renewError": "Catch exception during renew runner job",
+        "renewRetryLimit": "Lock renewal has run out of retry",
+        "renewCancelled": "job renew has been cancelled",
+        "nullReference": "System.NullReferenceException",
+        "requestTimeout": "The HTTP request timed out",
+    }
+    for root in roots:
+        files = [
+            file
+            for pattern in ("Runner_*.log", "Worker_*.log")
+            for file in sorted((root / "_diag").glob(pattern), key=lambda file: file.name)[-1:]
+        ]
+        for file in files:
+            try:
+                with file.open("rb") as stream:
+                    head = stream.read(512 * 1024)
+                    size = stream.seek(0, 2)
+                    tail_offset = max(len(head), size - 512 * 1024)
+                    stream.seek(tail_offset)
+                    tail = stream.read(512 * 1024)
+                # Preserve neither log text nor URL paths, queries, userinfo or tokens.
+                text = (head + tail).decode("utf-8", errors="replace").replace("\\/", "/")
+            except OSError:
+                continue
+            for host in re.findall(r"https://([a-zA-Z0-9.-]+)", text):
+                host = host.lower()
+                if host.endswith((".actions.githubusercontent.com", ".githubapp.com")):
+                    hosts.add(host)
+            events = {}
+            for name, marker in markers.items():
+                matches = [line for line in text.splitlines() if marker in line]
+                times = []
+                for line in matches[-5:]:
+                    stamp = re.search(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d", line)
+                    if stamp:
+                        times.append(stamp.group(0))
+                events[name] = {
+                    "sampledCount": len(matches),
+                    "times": times,
+                }
+            summaries.append({
+                "file": file.name, "bytes": size, "sampledBytes": len(head) + len(tail),
+                "events": events,
+            })
+    return hosts, summaries
+
+
 def observe(guard, phase):
     hosts = {
         "api.github.com",
@@ -66,6 +132,8 @@ def observe(guard, phase):
     }
     for root in guard.runner_roots():
         hosts.update(endpoint.rsplit(":", 1)[0] for endpoint in guard.runner_service_hosts(root))
+    runtime_hosts, diagnostic_summaries = runtime_diagnostics(guard)
+    hosts.update(runtime_hosts)
     with ThreadPoolExecutor(max_workers=8) as pool:
         names = sorted(hosts)
         resolved = dict(zip(names, pool.map(public_addresses, names)))
@@ -91,6 +159,8 @@ def observe(guard, phase):
         "phase": phase,
         "loadAverage": os.getloadavg(),
         "runnerProcesses": process_rows,
+        "runtimeServiceHosts": sorted(runtime_hosts),
+        "runnerDiagnosticEvents": diagnostic_summaries,
         "resolved": resolved,
         "connections": connections,
         "undeclaredControlConnected": control_connected,
