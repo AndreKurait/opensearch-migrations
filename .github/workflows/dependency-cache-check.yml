@@ -27,7 +27,7 @@ jobs:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
-            api.github.com:443 github.com:443 raw.githubusercontent.com:443
+            api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
       - &enforce_native
         name: Enforce Linux network policy before candidate checkout
         shell: bash
@@ -85,7 +85,7 @@ jobs:
           egress-policy: block
           disable-telemetry: true
           allowed-endpoints: >-
-            api.github.com:443 github.com:443 raw.githubusercontent.com:443
+            api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
             objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
             azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443
             repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443

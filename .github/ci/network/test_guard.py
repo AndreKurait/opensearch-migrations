@@ -61,6 +61,13 @@ class DarwinGuard(unittest.TestCase):
 
 
 class Policy(unittest.TestCase):
+    def test_broker_is_registered_even_for_cache_only_jobs(self):
+        job = render.POLICY['jobs']['ci-jobs.yml/gradle-extended-check']
+        step = render.guard(job, ({}, set()))
+        startup_hosts = step.split('allowed-endpoints: >-\n', 1)[1].splitlines()[0]
+        self.assertIn('broker.actions.githubusercontent.com:443', startup_hosts)
+        self.assertNotIn('${{', startup_hosts)
+
     def test_registry_k8s_regional_redirects_are_allowed(self):
         self.assertIn('us-east4-docker.pkg.dev:443', render.POLICY['purposes']['oci'])
 
