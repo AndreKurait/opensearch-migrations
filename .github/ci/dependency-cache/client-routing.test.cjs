@@ -35,6 +35,8 @@ test('all native origin mapping formats agree and cleanup leaves read jobs witho
   const clients = await setupClients({ url: 'http://127.0.0.1:12345', mode: 'read' });
   try {
     assert.equal(clients.env.MAVEN_REPOSITORY_URL, 'http://127.0.0.1:12345/maven/');
+    assert.equal(clients.env.PIP_EXTRA_INDEX_URL, 'http://127.0.0.1:12345/graalpy/simple/');
+    assert.equal(clients.env.PIP_GRAALPY_PATCHES_URL, 'http://127.0.0.1:12345/graalpy/patches/<version>/');
     assert.equal(clients.env.DOCKER_HOST, undefined);
     if (clients.env.CI_DEPENDENCY_GRADLE_WRAPPER_JAR) {
       const props = await fs.readFile(clients.env.CI_DEPENDENCY_GRADLE_WRAPPER_JAR.replace(/\.jar$/, '.properties'), 'utf8');

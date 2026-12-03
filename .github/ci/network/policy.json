@@ -26,6 +26,9 @@
       "cdn.amazoncorretto.com:443",
       "pypi.org:443",
       "files.pythonhosted.org:443",
+      "www.graalvm.org:443",
+      "gds.oracle.com:443",
+      "objectstorage.uk-london-1.oraclecloud.com:443",
       "registry.npmjs.org:443"
     ],
     "oci": [
@@ -181,7 +184,10 @@
     ],
     "python": [
       "pypi.org:443",
-      "files.pythonhosted.org:443"
+      "files.pythonhosted.org:443",
+      "www.graalvm.org:443",
+      "gds.oracle.com:443",
+      "objectstorage.uk-london-1.oraclecloud.com:443"
     ],
     "es-build-packages": [
       "cdn.amazonlinux.com:443",

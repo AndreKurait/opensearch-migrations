@@ -312,7 +312,8 @@ async function setupClients({ url, mode, repository = process.cwd() }) {
     const env = {
       MAVEN_REPOSITORY_URL: `${upstream.origin}/maven/`, CONTAINERS_REGISTRIES_CONF: registries,
       npm_config_registry: `${upstream.origin}/npm/`, npm_config_audit: 'false', npm_config_update_notifier: 'false',
-      PIP_INDEX_URL: `${upstream.origin}/pypi/simple/`, PIP_EXTRA_INDEX_URL: '',
+      PIP_INDEX_URL: `${upstream.origin}/pypi/simple/`, PIP_EXTRA_INDEX_URL: `${upstream.origin}/graalpy/simple/`,
+      PIP_GRAALPY_PATCHES_URL: `${upstream.origin}/graalpy/patches/<version>/`,
       PIPENV_PYPI_MIRROR: `${upstream.origin}/pypi/simple/`, PIP_DISABLE_PIP_VERSION_CHECK: '1',
       CI_DEPENDENCY_CACHE_URL: upstream.origin, CI_DEPENDENCY_PROXY_URL: upstream.origin,
     };

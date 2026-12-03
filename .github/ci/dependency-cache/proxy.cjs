@@ -105,7 +105,7 @@ function canonicalKey(key) {
   }
   if (typeof key === 'string' && key.startsWith('/raw/al2023/blobstore/')) return key.replace(/%2b/gi, '+');
   if (typeof key === 'string' && /^\/npm\/@[a-z0-9._-]+%2f[a-z0-9._-]+$/i.test(key)) return key.replace(/%2f/i, '/');
-  if (typeof key === 'string' && /^\/pypi\/simple\/[a-z0-9._-]+\/$/i.test(key)) return key.slice(0, -1);
+  if (typeof key === 'string' && /^\/(?:pypi|graalpy)\/simple\/[a-z0-9._-]+\/$/i.test(key)) return key.slice(0, -1);
   return key;
 }
 
@@ -167,6 +167,18 @@ function parseKey(key) {
   }
   if (kind === 'pypi' && originId === 'packages' && parts.length >= 4) {
     return {urls: [new URL('./' + parts.slice(1).join('/'), 'https://files.pythonhosted.org/')], cdn: []};
+  }
+  if (kind === 'graalpy' && originId === 'simple' && parts.length === 3 && /^[a-z0-9][a-z0-9._-]*$/i.test(parts[2])) {
+    return {urls: [new URL(`https://www.graalvm.org/python/wheels/${parts[2]}/`)], cdn: [], graalpyMetadata: true};
+  }
+  if (kind === 'graalpy' && originId === 'wheels' && parts.length === 3 && /^[A-Za-z0-9._+-]+\.whl$/.test(parts[2])) {
+    return {urls: [new URL(`https://gds.oracle.com/download/graalpy-wheels/${parts[2]}`)],
+      cdn: ['objectstorage.uk-london-1.oraclecloud.com']};
+  }
+  if (kind === 'graalpy' && originId === 'patches' && parts.length === 4 &&
+      /^\d+\.\d+\.\d+$/.test(parts[2]) && /^(?:metadata\.toml|[A-Za-z0-9._+-]+\.patch)$/.test(parts[3])) {
+    return {urls: [new URL(`https://raw.githubusercontent.com/oracle/graalpython/refs/heads/github/patches/${parts[2]}/graalpython/lib-graalpython/patches/${parts[3]}`)],
+      cdn: [], graalpyPatchIndex: parts[3] === 'metadata.toml'};
   }
   if (key === '/maven/com/floragunn/search-guard-suite-plugin/7.10.2-53.5.0/search-guard-suite-plugin-7.10.2-53.5.0.zip') {
     return {urls: [new URL(key.slice('/maven/'.length), 'https://maven.search-guard.com/search-guard-suite-release/')], cdn: []};
@@ -309,7 +321,27 @@ async function packageIndex(route, response) {
   }
   const length = response.headers.get('content-length');
   if (length !== null && BigInt(length) !== BigInt(size)) throw new Error('Package index size mismatch');
-  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (route.graalpyMetadata) {
+    // The upstream wheel index is static HTML, not a PEP 691 JSON endpoint.
+    // Accept only its simple href-only anchors, and map downloads to one fixed origin.
+    const files = [];
+    for (const [, attributes] of text.matchAll(/<a\b([^>]*)>/gi)) {
+      const match = /^\s+href=(["'])([^"'<> \t\r\n]+)\1\s*$/.exec(attributes);
+      if (!match) throw new Error('Unsupported GraalPy wheel index link');
+      const url = new URL(match[2], route.urls[0]);
+      if (!allowed(url, ['gds.oracle.com']) || url.search ||
+          !/^\/download\/graalpy-wheels\/[A-Za-z0-9._+-]+\.whl$/.test(url.pathname) ||
+          (url.hash && !/^#sha256=[a-f0-9]{64}$/.test(url.hash))) {
+        throw new Error('Unsupported GraalPy wheel download URL');
+      }
+      const filename = url.pathname.split('/').at(-1);
+      files.push({filename, url: `/graalpy/wheels/${filename}`,
+        hashes: url.hash ? {sha256: url.hash.slice('#sha256='.length)} : {}});
+    }
+    return Buffer.from(JSON.stringify({meta: {'api-version': '1.0'}, files}));
+  }
+  const data = JSON.parse(text);
   function localFile(link, origin, prefix) {
     const url = new URL(link);
     if (!allowed(url, [origin]) || url.search || url.hash) throw new Error('Unsupported package download URL');
@@ -378,7 +410,8 @@ async function fetchPublicOnce(key, destination, {maxBytes = Infinity} = {}) {
         status: response.status, retryAfter: response.headers.get('retry-after'),
       });
     }
-    const type = response.headers.get('content-type')?.split(';')[0].trim() || 'application/octet-stream';
+    const type = route.graalpyMetadata ? 'application/vnd.pypi.simple.v1+json' :
+      response.headers.get('content-type')?.split(';')[0].trim() || 'application/octet-stream';
     const announced = response.headers.get('docker-content-digest');
     const length = response.headers.get('content-length');
     if ((route.manifest && !manifestTypes.includes(type)) || (announced && !/^sha256:[a-f0-9]{64}$/.test(announced)) ||
@@ -403,7 +436,7 @@ async function fetchPublicOnce(key, destination, {maxBytes = Infinity} = {}) {
     let file;
     try {
       file = await open(destination, 'wx', 0o600);
-      const index = route.npmMetadata || route.pypiMetadata;
+      const index = route.npmMetadata || route.pypiMetadata || route.graalpyMetadata;
       const input = index ? Readable.from([await packageIndex(route, response)]) : Readable.fromWeb(response.body);
       await pipeline(input, meter, file.createWriteStream());
       const digest = hash.digest('hex');
@@ -627,7 +660,7 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
 
 function isPackageIndex(key) {
   const route = parseKey(key);
-  return Boolean(route.npmMetadata || route.pypiMetadata || route.terraformIndex) ||
+  return Boolean(route.npmMetadata || route.pypiMetadata || route.graalpyMetadata || route.graalpyPatchIndex || route.terraformIndex) ||
     /^\/raw\/alpine\/(?:v[0-9]+\.[0-9]+|edge)\/(?:main|community|testing)\/[a-z0-9_]+\/APKINDEX\.tar\.gz$/.test(key);
 }
 
