@@ -463,3 +463,14 @@ test('Go proxy advertises checksum support and fetches signed data from its data
     assert.throws(() => validateKey(`/gomod/${invalid}`));
   }
 });
+
+test('benchmark corpus origin fills enforce the same pin used for cache freshness', async t => {
+  const dir = await scratch(t);
+  const key = '/benchmark/corpora/geonames/documents-2-1k.json.bz2';
+  const calls = mockFetch(t, [new Response('corrupt corpus')]);
+  const file = path.join(dir, 'corpus.bz2');
+  await assert.rejects(fetchPublic(key, file), /Artifact digest or size mismatch/);
+  assert.equal(calls[0].url.href,
+    'https://opensearch-benchmark-workloads.s3.amazonaws.com/corpora/geonames/documents-2-1k.json.bz2');
+  assert.equal(await stat(file).then(() => true, () => false), false);
+});

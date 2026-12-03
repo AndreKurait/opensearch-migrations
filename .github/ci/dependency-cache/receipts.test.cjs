@@ -241,3 +241,39 @@ test('normal readers reuse all pinned Node archives beyond the metadata freshnes
     assert.throws(() => validateKey(key), /Unpinned Node.js distribution/);
   }
 });
+
+test('normal readers reuse pinned benchmark fixtures after the mutable metadata window', async () => {
+  const {pinnedRawDigest} = require('./proxy.cjs');
+  const {openReadStore} = require('./openartifact/cold.cjs');
+  const keys = [
+    '/benchmark/corpora/geonames/documents-2-1k.json.bz2',
+    '/benchmark/corpora/nested/documents-1k.json.bz2',
+    '/benchmark/corpora/nyc_taxis/documents-1k.json.bz2',
+    ...['18', '19', '20', '21', '22', '23', '24'].map(day =>
+      `/benchmark/corpora/http_logs/documents-${day}1998-1k.json.bz2`),
+    '/benchmark/workloads/fc64258a9b2ed2451423d7758ca1c5880626c520.tar.gz',
+    '/sample-cdk/5f3e2b7d7459f7435bd9a1539ff7360663dded6f.tar.gz',
+    '/k6-operator/3f43f7a5915587851f27063b8e28694a29a53f43',
+  ];
+  const entries = keys.map(key => ({key, digest: pinnedRawDigest(key), size: 123, verifiedAt: 0}));
+  let reads = 0;
+  const store = await openReadStore({
+    openReader: async () => ({entries, resolve: async key => {reads++; return entries.find(entry => entry.key === key);}}),
+    cold: {resolve: () => assert.fail('published pinned fixture must not be fetched upstream again')},
+    reportMiss: () => assert.fail('published fixture must not be a cache miss'),
+  });
+  assert.equal(store.entries.length, keys.length);
+  for (const entry of entries) {
+    assert.match(entry.digest, /^[a-f0-9]{64}$/);
+    assert.equal(isFreshEntry(entry, 86_400_000), true);
+    assert.equal(isFreshEntry({...entry, missing: true}, 86_400_000), false);
+    assert.deepEqual(await store.resolve(entry.key), entry);
+  }
+  assert.equal(reads, keys.length);
+  for (const key of ['/benchmark/corpora/geonames/documents-2-1k.json.offset',
+    '/benchmark/corpora/geonames/unknown-1k.json.bz2']) {
+    assert.equal(pinnedRawDigest(key), undefined);
+    assert.equal(isFreshEntry({key, verifiedAt: 0}, 86_400_000), false);
+    assert.equal(isFreshEntry({key, missing: true, verifiedAt: 0}, 86_400_000), false);
+  }
+});

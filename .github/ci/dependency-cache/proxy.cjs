@@ -39,7 +39,21 @@ const registries = {
   gcr: {host: 'mirror.gcr.io', cdn: ['storage.googleapis.com']},
   distroless: {host: 'gcr.io', realm: 'https://gcr.io/v2/token', service: 'gcr.io', repo: 'distroless/static', cdn: []},
 };
+// Share content pins between origin integrity checks and cache freshness.
 const pinnedRawArtifacts = {
+  '/benchmark/corpora/geonames/documents-2-1k.json.bz2': 'aaca8054f73c5a536598fea2f192405d83164d13680259a23fc9242904041c8f',
+  '/benchmark/corpora/http_logs/documents-181998-1k.json.bz2': '60f1e941a1a8b629c25b1f4dbe2cfc412f3096473d08289fcb893422b8c71eeb',
+  '/benchmark/corpora/http_logs/documents-191998-1k.json.bz2': '4c0b804e0dff3609f5ea440e89140b5c8530bbb07822e8049802065e8a7f940c',
+  '/benchmark/corpora/http_logs/documents-201998-1k.json.bz2': 'ab592f0b5acbc15c3063c869c7745b939d8ce27a6fb9a719476761a8f2dc09a1',
+  '/benchmark/corpora/http_logs/documents-211998-1k.json.bz2': 'a9282264ba8efb3fe00926a5105748ff777dfef113815f7f1308affe544c93ac',
+  '/benchmark/corpora/http_logs/documents-221998-1k.json.bz2': '38ce6c4dca1324f987f179baf963a4dd8f21badd23c4a8f7c8340a2833366044',
+  '/benchmark/corpora/http_logs/documents-231998-1k.json.bz2': '6e5ca4d3d034898f6a904f2ebbaa05d79e1087fde8e51fab8fd4739cbfc2f1a2',
+  '/benchmark/corpora/http_logs/documents-241998-1k.json.bz2': '1d67753ea0db5927edf98cefd084c42eccaa25914bde5593c60f21589d49bb36',
+  '/benchmark/corpora/nested/documents-1k.json.bz2': 'fbd72015bbc2036488a4d3e3717356c056ce0ea40ae6a39f5baba6fd6995f3e1',
+  '/benchmark/corpora/nyc_taxis/documents-1k.json.bz2': '58e9eec1da1b568609eaf962fc1abeb8fcf5ae1e61ef5988ec236a445ef76898',
+  '/benchmark/workloads/fc64258a9b2ed2451423d7758ca1c5880626c520.tar.gz': '7127ec3aeb6123f44b87319f54d3a83c1e129bb35198095bac44580099f3bf40',
+  '/k6-operator/3f43f7a5915587851f27063b8e28694a29a53f43': '87808985b4c5519b13673d1c1227250e6d215a710f04d5fe7c65c370105c7c0e',
+  '/sample-cdk/5f3e2b7d7459f7435bd9a1539ff7360663dded6f.tar.gz': '22467ad1d1f341918dfb98f36704bc3738c8a87c818c7decda4e2a18945af2b8',
   '/raw/node/v22.14.0/node-v22.14.0-linux-arm64.tar.gz': '8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0',
   '/raw/node/v22.14.0/node-v22.14.0-darwin-x64.tar.gz': '6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250',
   '/raw/node/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz': 'e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42',
@@ -116,7 +130,7 @@ function parseKey(key) {
   const [kind, originId] = parts;
   if (key === '/k6-operator/3f43f7a5915587851f27063b8e28694a29a53f43') {
     return {urls: [new URL(`https://codeload.github.com/grafana/k6-operator/tar.gz/${originId}`)], cdn: [],
-      digest: '87808985b4c5519b13673d1c1227250e6d215a710f04d5fe7c65c370105c7c0e'};
+      digest: pinnedRawArtifacts[key]};
   }
   if (kind === 'terraform-registry') {
     const [, provider, ...suffix] = parts;
@@ -172,14 +186,14 @@ function parseKey(key) {
     return {urls: [new URL(`https://github.com/opensearch-project/opensearch-migrations/releases/download/${originId}/${parts[2]}`)], cdn: githubAssets};
   }
   if (key === '/sample-cdk/5f3e2b7d7459f7435bd9a1539ff7360663dded6f.tar.gz') {
-    return {urls: [new URL('https://codeload.github.com/aws-samples/amazon-opensearch-service-sample-cdk/tar.gz/5f3e2b7d7459f7435bd9a1539ff7360663dded6f')], cdn: [], digest: '22467ad1d1f341918dfb98f36704bc3738c8a87c818c7decda4e2a18945af2b8'};
+    return {urls: [new URL('https://codeload.github.com/aws-samples/amazon-opensearch-service-sample-cdk/tar.gz/5f3e2b7d7459f7435bd9a1539ff7360663dded6f')], cdn: [], digest: pinnedRawArtifacts[key]};
   }
   if (key === '/benchmark/workloads/fc64258a9b2ed2451423d7758ca1c5880626c520.tar.gz') {
-    return {urls:[new URL('https://codeload.github.com/opensearch-project/opensearch-benchmark-workloads/tar.gz/fc64258a9b2ed2451423d7758ca1c5880626c520')], cdn:[], digest:'7127ec3aeb6123f44b87319f54d3a83c1e129bb35198095bac44580099f3bf40'};
+    return {urls:[new URL('https://codeload.github.com/opensearch-project/opensearch-benchmark-workloads/tar.gz/fc64258a9b2ed2451423d7758ca1c5880626c520')], cdn:[], digest:pinnedRawArtifacts[key]};
   }
   if (/^\/benchmark\/corpora\/(geonames|http_logs|nested|nyc_taxis)\/[\w.-]+-1k(?:\.[\w.-]+)?$/.test(key)) {
     return {urls:[new URL(key.slice('/benchmark'.length), 'https://opensearch-benchmark-workloads.s3.amazonaws.com')], cdn:[],
-      optionalOffset: key.endsWith('.json.offset')};
+      digest: pinnedRawArtifacts[key], optionalOffset: key.endsWith('.json.offset')};
   }
   if (kind === 'console-editor') {
     const sources = {
