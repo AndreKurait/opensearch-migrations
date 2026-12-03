@@ -188,6 +188,42 @@ class TestFailureDetection:
 
 
 class TestPytestCommand:
+    def test_workload_staging_failure_prevents_starting_pytest(self, monkeypatch, tmp_path):
+        runner = _make_runner(combinations=[("ES_7.10", "OS_3.1")])
+        monkeypatch.setenv("CI_BENCHMARK_WORKLOADS", str(tmp_path))
+        runner.k8s_service.copy_to_migration_console.side_effect = RuntimeError("Staging failed")
+        with pytest.raises(RuntimeError, match="Staging failed"):
+            runner.run_tests(source_version="ES_7.10", target_version="OS_3.1")
+        runner.k8s_service.exec_background_cmd.assert_not_called()
+
+    @pytest.mark.parametrize("stage_workloads", [False, True])
+    def test_optional_workloads_are_staged_and_exported_only_for_console_pytest(
+            self, monkeypatch, tmp_path, stage_workloads):
+        runner = _make_runner(combinations=[("ES_7.10", "OS_3.1")])
+        monkeypatch.delenv("CI_BENCHMARK_WORKLOADS", raising=False)
+        if stage_workloads:
+            monkeypatch.setenv("CI_BENCHMARK_WORKLOADS", str(tmp_path))
+        runner.k8s_service.poll_cmd_completion.return_value = 0
+        runner.k8s_service.exec_migration_console_cmd.return_value = str({
+            "summary": {
+                "passed": 1, "failed": 0, "expected": 1,
+                "source_version": "ES_7.10", "target_version": "OS_3.1",
+            },
+            "tests": [],
+        })
+        runner.run_tests(source_version="ES_7.10", target_version="OS_3.1")
+        command = runner.k8s_service.exec_background_cmd.call_args.kwargs["command_list"]
+        if stage_workloads:
+            runner.k8s_service.copy_to_migration_console.assert_called_once_with(
+                str(tmp_path), "/tmp/test-123_benchmark_workloads")
+            assert command[:5] == [
+                "env", "CI_BENCHMARK_WORKLOADS=/tmp/test-123_benchmark_workloads",
+                "pipenv", "run", "pytest",
+            ]
+        else:
+            runner.k8s_service.copy_to_migration_console.assert_not_called()
+            assert command[:3] == ["pipenv", "run", "pytest"]
+
     def test_capture_proxy_service_type_is_passed_to_pytest(self):
         runner = _make_runner(combinations=[("ES_8.19", "OS_3.1")])
         runner.capture_proxy_service_type = "ClusterIP"

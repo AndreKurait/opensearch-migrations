@@ -257,6 +257,17 @@ jobs:
             cp ../../deployment/k8s/charts/aggregates/migrationAssistantWithArgo/valuesForLocalK8s.yaml "$values"
             echo "chartArchiveMirror: http://$CI_DEPENDENCY_REGISTRY_ENDPOINT" >> "$values"
             values_args=(--values-file "$values")
+            if [[ ",$TEST_IDS," == *,0006,* || "$TEST_IDS" == all || -z "$TEST_IDS" ]]; then
+              revision=fc64258a9b2ed2451423d7758ca1c5880626c520
+              archive="$RUNNER_TEMP/benchmark-workloads.tar.gz"
+              curl -fsS "${CI_DEPENDENCY_PROXY_URL%/}/benchmark/workloads/$revision.tar.gz" -o "$archive"
+              echo "7127ec3aeb6123f44b87319f54d3a83c1e129bb35198095bac44580099f3bf40  $archive" | sha256sum --check
+              export CI_BENCHMARK_WORKLOADS="$RUNNER_TEMP/benchmark-workloads"
+              mkdir -p "$CI_BENCHMARK_WORKLOADS"
+              tar xzf "$archive" -C "$CI_BENCHMARK_WORKLOADS" --strip-components=1
+              python3 "$GITHUB_WORKSPACE/.github/ci/dependency-cache/prepare-benchmark.py" \
+                "$CI_BENCHMARK_WORKLOADS" "http://$CI_DEPENDENCY_REGISTRY_ENDPOINT"
+            fi
           fi
           read -ra sources <<< "${SOURCE_VERSION//,/ }"
           pipenv run app --source-version "${sources[@]}" --target-version="$TARGET_VERSION" \
