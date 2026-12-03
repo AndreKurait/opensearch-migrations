@@ -48,6 +48,7 @@ longer parked (stopped or failed), resubmit it, let it hit the denial again, the
 can't be written before submitting, because the run number isn't known yet.
 
 The annotations stay on the resource as the audit record, and the console logs each use at WARN.
+`<user>` identifies the console process's operating-system account. Kubernetes audit logs provide the API caller identity.
 
 ## Caveats
 

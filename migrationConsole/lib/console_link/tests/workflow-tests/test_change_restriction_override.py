@@ -1,5 +1,6 @@
 """Tests for the hidden change-restriction override on `workflow approve change|retry`."""
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -36,10 +37,27 @@ def k8s():
     with patch('console_link.workflow.commands.approve.load_k8s_config'), \
             patch('console_link.workflow.commands.approve._gather_gates', return_value=[_retry_gate()]), \
             patch(MODULE + '.get_workflow', return_value=_workflow()), \
+            patch(MODULE + '._console_account', return_value='test-operator'), \
             patch(MODULE + '.client.CustomObjectsApi', return_value=custom), \
             patch('console_link.workflow.commands.approve._retry_blockers') as blockers:
         custom.blockers = blockers
         yield custom
+
+
+class TestConsoleAccount:
+    def test_effective_account_is_independent_of_login_environment(self, monkeypatch):
+        pwd = pytest.importorskip('pwd')
+        expected = pwd.getpwuid(os.geteuid()).pw_name
+        monkeypatch.setenv('USER', 'forged-operator')
+        monkeypatch.setenv('LOGNAME', 'forged-operator')
+        assert override._console_account() == expected
+
+    @pytest.mark.parametrize('lookup_error', [KeyError(47577), OSError('account lookup unavailable')])
+    def test_unmapped_account_keeps_the_effective_uid(self, monkeypatch, lookup_error):
+        pwd = pytest.importorskip('pwd')
+        monkeypatch.setattr(os, 'geteuid', lambda: 47577)
+        with patch.object(pwd, 'getpwuid', side_effect=lookup_error):
+            assert override._console_account() == 'uid:47577'
 
 
 class TestFieldsFromDenial:
@@ -78,7 +96,7 @@ class TestChangeRestrictionOverride:
         assert status['name'] == 'snapshotmigration.mig.vapretry'
         assert status['body']['status']['phase'] == 'Approved'
         assert status['body']['status']['message'].startswith(
-            'change-restriction override: documentBackfillDocTransformerConfig at ')
+            'change-restriction override: documentBackfillDocTransformerConfig by test-operator at ')
         k8s.blockers.assert_not_called()
         assert 'OVERRIDING CHANGE RESTRICTIONS' in result.output
 

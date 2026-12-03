@@ -9,7 +9,9 @@ The annotation keys and the run-number comparison must match the generated Valid
 (orchestrationSpecs/packages/schemas/src/generateMigrationResources.ts).
 """
 
+import getpass
 import logging
+import os
 import re
 from datetime import datetime, timezone
 
@@ -42,6 +44,19 @@ to a resource that is still running.
 
 class ChangeRestrictionOverrideError(Exception):
     """An override request that can't proceed; the message says why."""
+
+
+def _console_account():
+    """Identify the console process account for the override's audit message."""
+    try:
+        import pwd
+    except ImportError:
+        return getpass.getuser()
+    uid = os.geteuid()
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except (KeyError, OSError):
+        return f"uid:{uid}"
 
 
 def fields_from_denial(reason):
@@ -126,12 +141,13 @@ def override_change_restrictions(namespace, workflow_name, gate, plural, request
         if typed != name:
             raise ChangeRestrictionOverrideError("Confirmation did not match; nothing was changed")
 
+    account = _console_account()
     client.CustomObjectsApi().patch_namespaced_custom_object(
         group=CRD_GROUP, version=CRD_VERSION, namespace=namespace, plural=plural, name=name,
         body={'metadata': {'annotations': dict.fromkeys(annotations, run_number)}})
 
     stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    message = f"change-restriction override: {description} at {stamp}"
+    message = f"change-restriction override: {description} by {account} at {stamp}"
     logger.warning("%s on %s/%s for run %s (%s)", message, kind, name, run_number, ', '.join(annotations))
     client.CustomObjectsApi().patch_namespaced_custom_object_status(
         group=CRD_GROUP, version=CRD_VERSION, namespace=namespace, plural='approvalgates', name=gate.name,
