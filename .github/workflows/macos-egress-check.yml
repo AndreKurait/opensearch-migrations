@@ -1,50 +1,223 @@
-name: Verify macOS workflow network policy
-on: [workflow_dispatch]
-permissions: {contents: read, actions: read}
+name: Observe Ubuntu22 stripe startup and full workload
+'on':
+  workflow_dispatch:
+    inputs:
+      cache-only:
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+  actions: read
+  checks: write
+cache-mode: read
+env:
+  CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
+  python-version: '3.11'
+  java-version: '21'
+  gradle-version: 8.12.1
+  node-version: 22.x
 jobs:
-  seatbelt:
-    if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
-    timeout-minutes: 15
+  stripe:
+    if: github.ref == 'refs/heads/ci/diagnose-linux22-startup'
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        index:
+        - 2
+    env:
+      CI_GRADLE_STRIPE: ${{ matrix.index }}
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
-      # BEGIN generated network guard
-      - name: Enforce macOS network policy before candidate checkout
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        env:
-          POLICY_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.workflow_sha }}
-          GITHUB_META_TOKEN: ${{ github.token }}
-          PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443 objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443 repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443
-        run: |
-          set -euo pipefail
-          guard="$RUNNER_TEMP/darwin_guard.py"
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/darwin_guard.py" -o "$guard"
-          expected=b5c779272c8fc713927055513a8f529612660d766440dbe7f6d5ce71b353752e
-          test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
-          /usr/bin/python3 "$guard" install
-      # END generated network guard
-      - name: Verify candidate network, filesystem, and process boundaries
-        run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" fixture
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {ref: '${{ github.workflow_sha }}', persist-credentials: false}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: {node-version: '22.x'}
-      - uses: ./.github/actions/install-dependency-toolkit
-        env: {CI_DEPENDENCY_STRICT_READ: '1'}
-      - uses: ./.github/actions/dependency-cache
-        env: {CI_DEPENDENCY_STRICT_READ: '1'}
-        with: {mode: read, catalog-token: '${{ github.token }}'}
-      - name: Fetch and verify the pinned platform-specific Corretto JDK
-        id: corretto
-        run: node .github/ci/dependency-cache/corretto.cjs
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with:
-          distribution: jdkfile
-          java-version: ${{ steps.corretto.outputs.java-version }}
-          jdkFile: ${{ steps.corretto.outputs.archive }}
-      - name: Compile and execute Java with the repository wrapper in Seatbelt
-        env: {CI_DEPENDENCY_TEST_SOURCE: '${{ github.workspace }}'}
-        run: /usr/bin/python3 "$RUNNER_TEMP/darwin_guard.py" gradle-fixture
-      - name: Release the fixture firewall after candidate execution
-        if: always()
-        run: sudo -n /sbin/pfctl -a com.apple/migrations-egress -F rules
+    - name: Preserve passive startup and runner evidence
+      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@9a63ece4c86f5773fb5ebdf6cf6ea62b6eb7765e
+      env:
+        STARTUP_OBSERVATION_TOKEN: ${{ github.token }}
+    - name: Restrict runner and container egress
+      uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1
+      with:
+        egress-policy: block
+        disable-telemetry: true
+        allowed-endpoints: ${{ !inputs.cache-only && 'cdn.amazonlinux.com:443 dl-cdn.alpinelinux.org:443 download.elastic.co:443
+          artifacts.elastic.co:443' || '' }} api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
+          ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443
+          registry.npmjs.org:443' || '' }} ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443
+          repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443
+          corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443' || '' }} ${{ !inputs.cache-only
+          && 'auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443
+          docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+          ghcr.io:443 pkg-containers.githubusercontent.com:443 quay.io:443 cdn01.quay.io:443 cdn02.quay.io:443 cdn03.quay.io:443
+          cdn04.quay.io:443 public.ecr.aws:443 d2glxqk2uabbnd.cloudfront.net:443 registry.k8s.io:443 prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com:443
+          prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com:443 prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com:443
+          mcr.microsoft.com:443 docker.elastic.co:443 docker-auth.elastic.co:443 docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com:443
+          us-west1-docker.pkg.dev:443 us-west2-docker.pkg.dev:443 us-central1-docker.pkg.dev:443 us-east1-docker.pkg.dev:443
+          us-east4-docker.pkg.dev:443 us-east5-docker.pkg.dev:443 us-south1-docker.pkg.dev:443 mirror.gcr.io:443 storage.googleapis.com:443'
+          || '' }} ${{ !inputs.cache-only && 'dl.k8s.io:443 get.helm.sh:443 artifacts.opensearch.org:443 charts.bitnami.com:443
+          kubernetes-sigs.github.io:443 prometheus-community.github.io:443 strimzi.io:443 argoproj.github.io:443 helm.min.io:443
+          opensearch-project.github.io:443' || '' }} codecov.io:443 api.codecov.io:443 cli.codecov.io:443 uploader.codecov.io:443
+          ingest.codecov.io:443 keybase.io:443
+    - name: Enforce Linux network policy before candidate checkout
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        POLICY_SHA: ed507c563382eea4ce26d21cf712c3e785794c8f
+      run: 'set -euo pipefail
+
+        guard="$RUNNER_TEMP/linux_guard.py"
+
+        printf ''%s\n'' guard-download > "$STARTUP_PHASE_FILE"
+
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$POLICY_SHA/.github/ci/network/linux_guard.py"
+        -o "$guard"
+
+        expected=e4d53ca074837dac963d7a0cdc72a1a202d40b19e172559a8be525f146e0a878
+
+        printf ''%s\n'' guard-hash > "$STARTUP_PHASE_FILE"
+
+        test "$(shasum -a 256 "$guard" | cut -d'' '' -f1)" = "$expected"
+
+        printf ''%s\n'' guard-install > "$STARTUP_PHASE_FILE"
+
+        sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
+
+        printf ''%s\n'' guard-probe > "$STARTUP_PHASE_FILE"
+
+        /usr/bin/python3 "$guard" probe
+
+
+        printf ''%s\n'' after-custom-guard > "$STARTUP_PHASE_FILE"
+
+        '
+    - name: Refresh GitHub action runtime DNS after policy readiness
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      with:
+        script: "const {execFile} = require('node:child_process');\nconst {promisify} = require('node:util');\nconst fs =\
+          \ require('node:fs/promises');\nconst path = require('node:path');\nconst run = promisify(execFile);\nconst hosts\
+          \ = new Set(['launch.actions.githubusercontent.com']);\nconst sources = {};\nfor (const name of ['ACTIONS_RUNTIME_URL',\
+          \ 'ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL']) {\n  if (!process.env[name]) continue;\n  const url = new URL(process.env[name]);\n\
+          \  if (url.protocol !== 'https:' || url.port || url.username || url.password ||\n      !/^(?:[a-z0-9-]+\\.)+(?:actions\\\
+          .githubusercontent\\.com|githubapp\\.com)$/.test(url.hostname))\n    throw new Error('Unrecognized action runtime\
+          \ service hostname');\n  sources[name] = url.hostname;\n  hosts.add(url.hostname);\n}\nconst query = 'import ipaddress,json,socket,sys;print(json.dumps(sorted({r[4][0]\
+          \ for r in socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM) if ipaddress.ip_address(r[4][0]).is_global})))';\n\
+          const results = await Promise.all([...hosts].map(async host => {\n  try {\n    const {stdout} = await run('/usr/bin/python3',\
+          \ ['-I', '-c', query, host], {\n      timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 65536,\n      env: {PATH:\
+          \ '/usr/bin:/bin'},\n    });\n    return {host, addresses: JSON.parse(stdout)};\n  } catch {\n    return {host,\
+          \ error: 'DNS_LOOKUP_FAILED'};\n  }\n}));\nawait fs.writeFile(path.join(process.env.RUNNER_TEMP, 'runtime-dns-metadata.json'),\n\
+          \  JSON.stringify({sources, results}), {mode: 0o600});\nif (!sources.ACTIONS_RUNTIME_URL || results.some(row =>\
+          \ row.error || !row.addresses.length))\n  throw new Error('Runtime DNS refresh incomplete; inspect the hostname-only\
+          \ report');\ncore.info(`Refreshed ${hosts.size} action-runtime DNS names under the existing policy.`);\n"
+    - name: Require isolated execution for external fork code
+      if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && !(false)
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: 'echo "::error::This external fork test requires an isolated worker. A maintainer can review the exact commit and
+        run it from a trusted repository ref."
+
+        exit 1
+
+        '
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 38d258fefedc16119012c7a416e7c5412bf77eaa
+    - uses: ./.github/actions/setup-env
+      with:
+        gradle-cache-enabled: true
+        gradle-cache-read-only: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        dependency-proxy-enabled: ${{ inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true' }}
+        dependency-proxy-docker: 'true'
+    - name: Free disk space
+      run: 'sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift
+
+        sudo docker system prune -af
+
+        df -h
+
+        '
+    - name: Restore Gradle test infrastructure Docker cache
+      if: ${{ !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true' }}
+      uses: AndreKurait/docker-cache@7a3887908bdb97935395833df69b060cfcca0f7f
+      with:
+        key: gradle-test-docker-${{ runner.os }}-infrastructure-${{ hashFiles('.github/gradle-test-images/infrastructure.txt')
+          }}
+        read-only: true
+    - name: Restore Gradle test search Docker cache
+      if: ${{ !inputs.cache-only && vars.DEPENDENCY_PROXY_ENABLED != 'true' }}
+      uses: AndreKurait/docker-cache@7a3887908bdb97935395833df69b060cfcca0f7f
+      with:
+        key: gradle-test-docker-${{ runner.os }}-search-${{ hashFiles('.github/gradle-test-images/search.txt') }}
+        read-only: true
+    - name: Run Gradle tests with striping
+      id: gradle_tests
+      run: 'printf ''%s\n'' gradle-tests > "$STARTUP_PHASE_FILE"
+
+        MAX_WORKERS=$(( $(nproc) - 1 ))
+
+        ./gradlew allTests mergeJacocoReports \
+
+        --max-workers $MAX_WORKERS \
+
+        -Dtest.striping.total=${{ strategy.job-total }} \
+
+        -Dtest.striping.index=${{ matrix.index }} \
+
+        -x spotlessCheck --stacktrace --continue
+
+        '
+      env:
+        OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
+    - name: Detect Memory Dumps
+      if: failure()
+      run: "if find . -type f -name \"*.hprof\" | grep -q '.'; then\n  echo \"::group::Memory Dumps Detected\"\n  echo \"\
+        ::warning::Memory dumps were found and uploaded as artifacts. Review these files to diagnose OOM issues.\"\n  echo\
+        \ \"To download and inspect these files, navigate to 'Actions' -> 'Artifacts'.\"\n  echo \"::endgroup::\"\nfi\n"
+    - name: Upload memory dump
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        if-no-files-found: warn
+        name: memory-dumps-gradle-tests-stripe-${{ matrix.index }}
+        path: ./**/*.hprof
+    - name: Upload test reports for stripe ${{ matrix.index }}
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        if-no-files-found: error
+        name: test-reports-gradle-tests-stripe-${{ matrix.index }}
+        path: '**/build/reports/tests/
+
+          **/build/test-results/**/TEST-*.xml
+
+          '
+    - name: Upload coverage to Codecov
+      if: always() && !inputs.cache-only && env.HAS_CODECOV_TOKEN == 'true' && contains(fromJSON('["success","failure"]'),
+        steps.gradle_tests.outcome)
+      timeout-minutes: 10
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+      with:
+        fail_ci_if_error: true
+        flags: gradle
+        skip_validation: true
+        token: ${{ secrets.CODECOV_TOKEN }}
+        verbose: true
+    - name: List Docker images
+      if: always()
+      run: 'echo "Recording Docker images. These include standard images pre-cached by GitHub Actions when Docker is run as
+        root."
+
+        docker image list --format ''{{ if ne .Repository "<none>" }}{{ .Repository }}{{ if ne .Tag "<none>" }}:{{ .Tag }}{{
+        end }}{{ else }}{{ .ID }}{{ end }}''
+
+        '
+    - name: Show disk usage
+      if: always()
+      run: 'df -h
+
+        docker system df -v
+
+        '
