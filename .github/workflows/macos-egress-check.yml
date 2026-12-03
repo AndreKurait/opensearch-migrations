@@ -3,7 +3,7 @@ on: [workflow_dispatch]
 permissions: {contents: read, actions: read}
 jobs:
   seatbelt:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/ci/fix-darwin-trusted-loopback'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
