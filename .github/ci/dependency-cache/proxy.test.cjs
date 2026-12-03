@@ -237,6 +237,31 @@ test('Maven falls back on a true Central 404 and caches exact uncompressed bytes
     ['repo.maven.apache.org', 'maven-central.storage-download.googleapis.com', 'plugins.gradle.org']);
 });
 
+test('only optional benchmark offset tables treat upstream 403 as a missing object', async t => {
+  const dir = await scratch(t);
+  const calls = mockFetch(t, [
+    ...Array.from({length: 4}, () => new Response(null, {status: 403})),
+    new Response(null, {status: 404}),
+    new Response('offsets'),
+    ...Array.from({length: 3}, () => new Response(null, {status: 403})),
+  ]);
+  for (const corpus of ['geonames', 'http_logs', 'nested', 'nyc_taxis']) {
+    assert.equal(await fetchPublic(`/benchmark/corpora/${corpus}/documents-1k.json.offset`,
+      path.join(dir, corpus)), null);
+  }
+  const key = '/benchmark/corpora/geonames/documents-2-1k.json.offset';
+  assert.equal(await fetchPublic(key, path.join(dir, 'missing')), null);
+  assert.equal((await fetchPublic(key, path.join(dir, 'present'))).digest, hash('offsets'));
+  for (const denied of [
+    '/benchmark/corpora/geonames/documents-2-1k.json.bz2',
+    '/benchmark/corpora/geonames/documents-2-1k.json',
+    '/maven/org/example/denied.jar',
+  ]) {
+    await assert.rejects(fetchPublic(denied, path.join(dir, 'denied')), {status: 403});
+  }
+  assert.equal(calls.length, 9);
+});
+
 test('a throttled package download retries and records the successful response', async t => {
   const file = path.join(await scratch(t), 'package');
   const calls = mockFetch(t, [new Response(null, {status: 429}), new Response('artifact')]);
