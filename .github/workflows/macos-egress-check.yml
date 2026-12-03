@@ -27,14 +27,14 @@ jobs:
     runs-on: macos-15
     steps:
     - name: Preserve passive runner and firewall evidence
-      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@960c367028367f3ea50a46058c83259bd3a49e5d
+      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@568b665aa1c5cf2461873ffeaecd73566cae5119
       env:
         STARTUP_OBSERVATION_TOKEN: ${{ github.token }}
     - name: Enforce macOS network policy before candidate checkout
       shell: bash
       working-directory: ${{ runner.temp }}
       env:
-        POLICY_SHA: ffc679b55cf48bf61143f4a76783e95790277fbe
+        POLICY_SHA: 011c484724bac0807dc8ea3fd1916c1ddea44cd6
         GITHUB_META_TOKEN: ${{ github.token }}
         PUBLIC_ENDPOINTS: api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
           ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443
@@ -58,12 +58,12 @@ jobs:
         '
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ffc679b55cf48bf61143f4a76783e95790277fbe
+        ref: 011c484724bac0807dc8ea3fd1916c1ddea44cd6
         persist-credentials: false
     - name: Check out the candidate snapshot for Seatbelt
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ffc679b55cf48bf61143f4a76783e95790277fbe
+        ref: 011c484724bac0807dc8ea3fd1916c1ddea44cd6
         path: candidate
         persist-credentials: false
     - uses: ./.github/actions/setup-env
