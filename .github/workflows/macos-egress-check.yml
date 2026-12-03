@@ -39,7 +39,7 @@ jobs:
       HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     defaults:
       run:
-        working-directory: ${{ runner.temp }}
+        working-directory: ${{ github.workspace }}
     steps:
     - name: Start passive evidence before the vendor pre-step
       uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@dcbe14cb2680ae16c34ba5ddc862c9beb71ca14c
