@@ -1,7 +1,7 @@
 'use strict';
 
 const {spawn} = require('node:child_process');
-const {randomUUID} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {Readable, Transform} = require('node:stream');
@@ -132,8 +132,9 @@ function safeFailure(host, phase, error) {
 
 // Retain useful provider diagnostics without copying signed URLs, response bodies,
 // or arbitrary headers into CI logs. This supplements, never replaces, the warning.
-function httpEvidence(data, attempt, started) {
-  const evidence = {attempt, status: data.status, startedAt: new Date(started).toISOString(),
+function httpEvidence(data, attempt, started, key) {
+  const evidence = {objectId: createHash('sha256').update(String(key)).digest('hex'),
+    attempt, status: data.status, startedAt: new Date(started).toISOString(),
     elapsedMs: Date.now() - started};
   for (const [header, field, pattern] of [
     ['x-ms-error-code', 'serviceErrorCode', /^[A-Za-z][A-Za-z0-9]{0,79}$/],
@@ -186,7 +187,7 @@ async function safeRestore(
     try {
       const data = await request(url, {redirect: 'error', signal: AbortSignal.timeout(15 * 60 * 1000)});
       if (!data.ok || !data.body) {
-        httpEvidence(data, attempt, started);
+        httpEvidence(data, attempt, started, primaryKey);
         const header = data.headers.get('retry-after');
         retryAfter = header === null ? 0 :
           /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();

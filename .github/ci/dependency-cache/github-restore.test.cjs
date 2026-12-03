@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {execFile} = require('node:child_process');
+const {createHash} = require('node:crypto');
 const {createReadStream} = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -142,11 +143,12 @@ test('HTTP evidence records bounded provider fields without response secrets or 
   assert.equal(entries[1].retryAfterSeconds, undefined);
   for (const entry of entries) {
     assert.equal(entry.status, 503);
+    assert.equal(entry.objectId, createHash('sha256').update('wanted').digest('hex'));
     assert.equal(entry.serviceRequestId, '12345678-abcd-1234-abcd-123456789abc');
     assert(Number.isFinite(Date.parse(entry.startedAt)));
     assert(entry.elapsedMs >= 0);
   }
-  assert(!JSON.stringify(info.mock.calls).match(/signature-secret|response-body-secret|header-secret|token-secret|secret\.invalid/));
+  assert(!JSON.stringify(info.mock.calls).match(/signature-secret|response-body-secret|header-secret|token-secret|secret\.invalid|wanted/));
   await assert.rejects(fs.stat(path.join(dir, 'dest')), {code: 'ENOENT'});
 });
 
