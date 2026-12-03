@@ -42,7 +42,7 @@ jobs:
         working-directory: ${{ github.workspace }}
     steps:
     - name: Start passive evidence before the vendor pre-step
-      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@2be504ab80798a0c96c80443b511c9c5675e7f50
+      uses: AndreKurait/opensearch-migrations/.github/actions/startup-observation@6fe14b43120fd9e3cfdf76da726e56fe339a9a62
       env:
         STARTUP_OBSERVATION_TOKEN: ${{ github.token }}
     - name: Restrict runner and container egress
