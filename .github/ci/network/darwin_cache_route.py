@@ -28,5 +28,20 @@ def authorize(phase, host):
     print('\n'.join(addresses))
 
 
+def main(args):
+    # Distinguish failure stages without exposing DNS/helper stderr or environment.
+    try:
+        authorize(*args)
+        return 0
+    except socket.gaierror:
+        return 71
+    except subprocess.CalledProcessError:
+        return 72
+    except ValueError:
+        return 73
+    except OSError:
+        return 74
+
+
 if __name__ == '__main__':
-    authorize(*sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

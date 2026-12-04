@@ -10,7 +10,7 @@ jobs:
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: block
           disable-telemetry: true
@@ -19,7 +19,7 @@ jobs:
             azure.archive.ubuntu.com:80 azure.archive.ubuntu.com:443 us-west-2.ec2.archive.ubuntu.com:80 us-west-2.ec2.archive.ubuntu.com:443 archive.ubuntu.com:80 archive.ubuntu.com:443 security.ubuntu.com:80 security.ubuntu.com:443 packages.microsoft.com:443 packages.cloud.google.com:443
             cloud-images.ubuntu.com:443
             auth.docker.io:443 registry-1.docker.io:443 production.cloudflare.docker.com:443 production.cloudfront.docker.com:443 docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 ghcr.io:443 pkg-containers.githubusercontent.com:443
-            pypi.org:443 files.pythonhosted.org:443
+            pypi.org:443 files.pythonhosted.org:443 www.graalvm.org:443 gds.oracle.com:443 objectstorage.uk-london-1.oraclecloud.com:443
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -33,6 +33,43 @@ jobs:
           test "$(shasum -a 256 "$guard" | cut -d' ' -f1)" = "$expected"
           sudo /usr/bin/env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 "$guard" install
           /usr/bin/python3 "$guard" probe
+      - name: Refresh GitHub action runtime DNS after policy readiness
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const {execFile} = require('node:child_process');
+            const {promisify} = require('node:util');
+            const fs = require('node:fs/promises');
+            const path = require('node:path');
+            const run = promisify(execFile);
+            const hosts = new Set(['launch.actions.githubusercontent.com']);
+            const sources = {};
+            for (const name of ['ACTIONS_RUNTIME_URL', 'ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL']) {
+              if (!process.env[name]) continue;
+              const url = new URL(process.env[name]);
+              if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+                  !/^(?:[a-z0-9-]+\.)+(?:actions\.githubusercontent\.com|githubapp\.com)$/.test(url.hostname))
+                throw new Error('Unrecognized action runtime service hostname');
+              sources[name] = url.hostname;
+              hosts.add(url.hostname);
+            }
+            const query = 'import ipaddress,json,socket,sys;print(json.dumps(sorted({r[4][0] for r in socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM) if ipaddress.ip_address(r[4][0]).is_global})))';
+            const results = await Promise.all([...hosts].map(async host => {
+              try {
+                const {stdout} = await run('/usr/bin/python3', ['-I', '-c', query, host], {
+                  timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 65536,
+                  env: {PATH: '/usr/bin:/bin'},
+                });
+                return {host, addresses: JSON.parse(stdout)};
+              } catch {
+                return {host, error: 'DNS_LOOKUP_FAILED'};
+              }
+            }));
+            await fs.writeFile(path.join(process.env.RUNNER_TEMP, 'runtime-dns-metadata.json'),
+              JSON.stringify({sources, results}), {mode: 0o600});
+            if (!sources.ACTIONS_RUNTIME_URL || results.some(row => row.error || !row.addresses.length))
+              throw new Error('Runtime DNS refresh incomplete; inspect the hostname-only report');
+            core.info(`Refreshed ${hosts.size} action-runtime DNS names under the existing policy.`);
       # END generated network guard
       - name: Check hosted KVM availability before downloading any image
         shell: bash

@@ -335,7 +335,8 @@ public class SearchClusterContainer extends GenericContainer<SearchClusterContai
         for (int attempt = 1; attempt <= MAX_BUILD_RETRIES; attempt++) {
             try {
                 Process p = new ProcessBuilder(
-                    rootPath.resolve("gradlew").toString(),
+                    "bash",
+                    rootPath.resolve(".github/scripts/build-custom-es-images.sh").toString(),
                     ":custom-es-images:" + taskName
                 ).directory(rootPath.toFile()).inheritIO().start();
                 if (!p.waitFor(BUILD_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {

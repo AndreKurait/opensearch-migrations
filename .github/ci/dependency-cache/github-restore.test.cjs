@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {execFile} = require('node:child_process');
+const {createHash} = require('node:crypto');
 const {createReadStream} = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -108,6 +109,47 @@ test('an archive response interrupted before extraction rejects only that restor
     })),
   }), /Cache archive at cache.example.invalid failed/);
   await assert.rejects(fs.stat(destination), {code: 'ENOENT'});
+});
+
+test('HTTP evidence records bounded provider fields without response secrets or changing failure warnings', async (t) => {
+  const {dir, member} = await fixture(t);
+  const info = t.mock.method(console, 'info', () => {});
+  const warnings = t.mock.method(console, 'warn', () => {});
+  let attempts = 0;
+  await assert.rejects(safeRestore([member], 'wanted', [], {
+    destination: path.join(dir, 'dest'),
+    delay: async () => {},
+    download: async () => ({ok: true, matchedKey: 'wanted', signedDownloadUrl: `${signed}?sig=signature-secret`}),
+    request: async () => {
+      attempts++;
+      return new Response('response-body-secret', {status: 503, headers: {
+        'x-ms-error-code': attempts === 1 ? 'ServerBusy' : 'https://secret.invalid/?sig=hidden',
+        'x-ms-request-id': '12345678-abcd-1234-abcd-123456789abc',
+        'retry-after': attempts === 1 ? '2' : 'header-secret',
+        'authorization': 'Bearer token-secret',
+        'location': 'https://secret.invalid/signed',
+      }});
+    },
+  }), /HTTP_503/);
+  assert.equal(attempts, 5);
+  assert.equal(warnings.mock.calls.length, 5);
+  assert.equal(info.mock.calls.length, 5);
+  const entries = info.mock.calls.map(call =>
+    JSON.parse(call.arguments[0].replace('Dependency cache HTTP evidence ', '')));
+  assert.deepEqual(entries.map(entry => entry.attempt), [1, 2, 3, 4, 5]);
+  assert.equal(entries[0].serviceErrorCode, 'ServerBusy');
+  assert.equal(entries[0].retryAfterSeconds, '2');
+  assert.equal(entries[1].serviceErrorCode, undefined);
+  assert.equal(entries[1].retryAfterSeconds, undefined);
+  for (const entry of entries) {
+    assert.equal(entry.status, 503);
+    assert.equal(entry.objectId, createHash('sha256').update('wanted').digest('hex'));
+    assert.equal(entry.serviceRequestId, '12345678-abcd-1234-abcd-123456789abc');
+    assert(Number.isFinite(Date.parse(entry.startedAt)));
+    assert(entry.elapsedMs >= 0);
+  }
+  assert(!JSON.stringify(info.mock.calls).match(/signature-secret|response-body-secret|header-secret|token-secret|secret\.invalid|wanted/));
+  await assert.rejects(fs.stat(path.join(dir, 'dest')), {code: 'ENOENT'});
 });
 
 test('retries an interrupted cache archive and verifies the replacement stream', async (t) => {

@@ -208,6 +208,21 @@ class K8sService:
     def get_migration_console_pod_id(self) -> str:
         return self.get_migration_console_pod_identity().name
 
+    def copy_to_migration_console(self, source: str, destination: str):
+        """Stage a local directory in the running console without changing its image."""
+        if not os.path.isdir(source):
+            raise ValueError("Console staging source must be a local directory")
+        pod = self.get_migration_console_pod_identity()
+        self.exec_migration_console_cmd(
+            ["mkdir", "-p", destination], console_pod_id=pod.name)
+        subprocess.run(
+            self._kubectl_base() + [
+                "cp", os.path.join(source, "."),
+                f"{self.namespace}/{pod.name}:{destination}", "-c", "console",
+            ],
+            check=True,
+        )
+
     def exec_background_cmd(self, command_list: List, log_file: str,
                             exit_code_file: str) -> MigrationConsolePodIdentity:
         """Launch a command in the background inside the migration console pod.

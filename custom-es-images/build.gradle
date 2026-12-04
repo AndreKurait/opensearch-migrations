@@ -10,6 +10,7 @@ def versions = new JsonSlurper().parse(versionsFile) as Map<String, Map>
 def ciPackageEndpoint = providers.environmentVariable('CI_BUILDKIT_PACKAGE_ENDPOINT')
         .orElse(providers.environmentVariable('CI_DEPENDENCY_REGISTRY_ENDPOINT')).getOrElse('')
 def imagePrefix = findProperty('esImagePrefix') ?: 'custom-elasticsearch'
+def localBuilder = providers.gradleProperty('builder').getOrElse('')
 
 // ECR pull-through cache: auto-derived from ECR_PULL_THROUGH_ENDPOINT env var in root build.gradle.
 def ptcEndpoint = rootProject.findProperty('pullThroughCacheEndpoint')?.toString() ?: ''
@@ -85,7 +86,9 @@ versions.each { minor, info ->
                     for (int attempt = 1; attempt <= maxRetries; attempt++) {
                         try {
                             exec {
-                                commandLine 'docker', 'build',
+                                commandLine((localBuilder ?
+                                        ['docker', 'buildx', 'build', '--builder', localBuilder, '--load'] :
+                                        ['docker', 'build']) + [
                                         '--build-arg', "CORRETTO_VERSION=${corretto}",
                                         '--build-arg', "CI_PACKAGE_ENDPOINT=${ciPackageEndpoint}",
                                         '--build-arg', "BASE_IMAGE=${base}",
@@ -96,7 +99,7 @@ versions.each { minor, info ->
                                         '--build-arg', "CONFIG_BUILDER_IMAGE=${amazonlinuxImage}",
                                         '-f', dockerfilePath,
                                         '-t', tag,
-                                        contextPath
+                                        contextPath])
                             }
                             lastException = null
                             break

@@ -330,7 +330,8 @@ def build(ipc, command_line=None):
             # The venv's pip build dependencies must use the same loopback broker; Seatbelt
             # denies direct PyPI access and the broker serves the pinned simple index.
             'PIP_INDEX_URL': f'{proxy.geturl().rstrip("/")}/pypi/simple/',
-            'PIP_EXTRA_INDEX_URL': '',
+            'PIP_EXTRA_INDEX_URL': f'{proxy.geturl().rstrip("/")}/graalpy/simple/',
+            'PIP_GRAALPY_PATCHES_URL': f'{proxy.geturl().rstrip("/")}/graalpy/patches/<version>/',
             'PIP_CONFIG_FILE': '/dev/null',
             'PIP_DISABLE_PIP_VERSION_CHECK': '1',
             # /usr/bin/python3 is an xcrun shim. Use the Command Line Tools runtime, which is

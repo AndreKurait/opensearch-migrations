@@ -5,8 +5,9 @@ const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 const {receiptPath} = require('../../ci/dependency-cache/cli.cjs');
 const {readReceipt} = require('../../ci/dependency-cache/receipts.cjs');
+const {preserveHttpEvidence} = require('../../ci/dependency-cache/http-evidence.cjs');
 
-async function finish() {
+async function finish(artifactClient) {
   const dir = process.env.STATE_service_dir;
   if (!dir) return;
   try {
@@ -84,7 +85,7 @@ async function finish() {
         const file = path.join(dir, 'receipt.json');
         const text = await fs.readFile(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
         if (text && readReceipt(text).length) {
-          const {default: artifacts} = await import('../../ci/dependency-cache/node_modules/@actions/artifact/lib/artifact.js');
+          const artifacts = artifactClient || (await import('../../ci/dependency-cache/node_modules/@actions/artifact/lib/artifact.js')).default;
           await artifacts.uploadArtifact(`public-dependency-misses-${process.env.GITHUB_RUN_ATTEMPT}-${randomUUID()}`,
             [file], dir, {retentionDays: 3});
         }
@@ -116,6 +117,8 @@ async function finish() {
       console.log(`Saved ${observations.length} main worker observations.`);
     } finally { await fs.rm(receiptPath, {force: true}); }
   } finally {
+    const log = await fs.readFile(path.join(dir, 'service.log'), 'utf8').catch(() => '');
+    const httpEvidenceFile = await preserveHttpEvidence(dir, log);
     const origins = await fs.readFile(path.join(dir, 'origin-requests.jsonl'), 'utf8').catch(error => {
       if (error.code !== 'ENOENT') throw error;
       return null;
@@ -145,6 +148,7 @@ async function finish() {
     if (process.env.GITHUB_ACTIONS === 'true') {
       const originFile = path.join(dir, 'origin-requests.jsonl');
       const files = origins === null ? [] : [originFile];
+      if (httpEvidenceFile) files.push(httpEvidenceFile);
       if (origins === null) {
         const statusFile = path.join(dir, 'origin-report-status.txt');
         await fs.writeFile(statusFile, originSummary + '\n');
@@ -155,12 +159,11 @@ async function finish() {
         try { await fs.access(file); files.push(file); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
       }
-      const {default: artifacts} = await import('../../ci/dependency-cache/node_modules/@actions/artifact/lib/artifact.js');
+      const artifacts = artifactClient || (await import('../../ci/dependency-cache/node_modules/@actions/artifact/lib/artifact.js')).default;
       const stripe = /^\d+$/.test(process.env.CI_GRADLE_STRIPE) ? `-stripe-${process.env.CI_GRADLE_STRIPE}` : '';
       const name = `dependency-report-${process.env.GITHUB_JOB}${stripe}-${process.env.GITHUB_RUN_ATTEMPT}-${randomUUID()}`;
       await artifacts.uploadArtifact(name, files, dir, {retentionDays: 7});
     }
-    const log = await fs.readFile(path.join(dir, 'service.log'), 'utf8').catch(() => '');
     // Report diagnostic classes only; an exception message or stack may contain signed cache URLs.
     const requests = log.split('\n').filter(line => line.startsWith('Dependency request failed '));
     for (const line of new Set(requests)) console.warn(line);
@@ -173,4 +176,7 @@ async function finish() {
     await fs.rm(dir, {recursive: true, force: true});
   }
 }
-finish().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) {
+  finish().catch(error => { console.error(error.message); process.exitCode = 1; });
+}
+module.exports = {finish};

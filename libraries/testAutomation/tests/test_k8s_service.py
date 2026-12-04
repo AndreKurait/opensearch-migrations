@@ -23,6 +23,22 @@ def _make_service():
     return service
 
 
+def test_copy_to_console_uses_context_and_preserves_directory_contents(tmp_path):
+    service = _make_service()
+    service.kube_context = "kind-ci"
+    service.exec_migration_console_cmd = MagicMock()
+    source = tmp_path / "workloads with spaces"
+    source.mkdir()
+    with patch("k8s_service.subprocess.run") as run:
+        service.copy_to_migration_console(str(source), "/tmp/workloads")
+    service.exec_migration_console_cmd.assert_called_once_with(
+        ["mkdir", "-p", "/tmp/workloads"], console_pod_id="migration-console-0")
+    run.assert_called_once_with([
+        "kubectl", "--context=kind-ci", "cp", f"{source}/.",
+        "ma/migration-console-0:/tmp/workloads", "-c", "console",
+    ], check=True)
+
+
 def test_exec_background_cmd_preserves_single_quoted_arguments():
     service = _make_service()
     service.k8s_client.connect_get_namespaced_pod_exec = MagicMock()

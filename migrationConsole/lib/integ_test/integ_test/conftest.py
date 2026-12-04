@@ -85,6 +85,8 @@ def pytest_addoption(parser):
                      help="If set, will reuse source and target clusters if they already exist")
     parser.addoption("--config_file_path", action="store", default="/config/migration_services.yaml",
                      help="Path to config file for console library")
+    parser.addoption("--source_admin_endpoint", action="store", default=None,
+                     help="Direct source endpoint for replayer fixture cleanup, bypassing capture")
     parser.addoption("--source_proxy_alb_endpoint", action="store", default=None,
                      help="Specify the Migration ALB endpoint for the source capture proxy")
     parser.addoption("--target_proxy_alb_endpoint", action="store", default=None,

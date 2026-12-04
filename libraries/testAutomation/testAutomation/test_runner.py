@@ -236,6 +236,14 @@ class TestRunner:
         command_list.append(f"--observed_packet_timeout={self.observed_packet_timeout}")
         command_list.append("-s")
 
+        # CI supplies pinned workload descriptors whose corpus URLs point at its
+        # private cache broker. Stage them inside the console where pytest/OSB run.
+        workload_source = os.environ.get("CI_BENCHMARK_WORKLOADS")
+        if workload_source:
+            workload_destination = f"/tmp/{active_unique_id}_benchmark_workloads"
+            self.k8s_service.copy_to_migration_console(workload_source, workload_destination)
+            command_list = ["env", f"CI_BENCHMARK_WORKLOADS={workload_destination}", *command_list]
+
         log_file = f"/tmp/{active_unique_id}_pytest.log"
         exit_code_file = f"/tmp/{active_unique_id}_exit_code"
 

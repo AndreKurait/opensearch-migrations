@@ -5,6 +5,7 @@ import logging
 import secrets
 import string
 import time
+from copy import copy
 from http import HTTPStatus
 from requests import Session
 from requests.adapters import HTTPAdapter
@@ -38,8 +39,15 @@ def setup_replayer(request):
     target_con_result: ConnectionResult = connection_check(target_cluster)
     assert target_con_result.connection_established is True
 
-    # Clear Cluster
-    clear_cluster(source_cluster)
+    # Cleanup must bypass capture when the Docker replayer is already running.
+    # Otherwise its wildcard delete can replay after a test's create on another
+    # connection and delete the freshly replayed index.
+    source_admin_endpoint = request.config.getoption("--source_admin_endpoint")
+    cleanup_source = source_cluster
+    if source_admin_endpoint:
+        cleanup_source = copy(source_cluster)
+        cleanup_source.endpoint = source_admin_endpoint
+    clear_cluster(cleanup_source)
     clear_cluster(target_cluster)
 
     logger.info("Starting replayer...")

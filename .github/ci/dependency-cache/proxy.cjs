@@ -39,7 +39,24 @@ const registries = {
   gcr: {host: 'mirror.gcr.io', cdn: ['storage.googleapis.com']},
   distroless: {host: 'gcr.io', realm: 'https://gcr.io/v2/token', service: 'gcr.io', repo: 'distroless/static', cdn: []},
 };
+// Share content pins between origin integrity checks and cache freshness.
 const pinnedRawArtifacts = {
+  '/benchmark/corpora/geonames/documents-2-1k.json.bz2': 'aaca8054f73c5a536598fea2f192405d83164d13680259a23fc9242904041c8f',
+  '/benchmark/corpora/http_logs/documents-181998-1k.json.bz2': '60f1e941a1a8b629c25b1f4dbe2cfc412f3096473d08289fcb893422b8c71eeb',
+  '/benchmark/corpora/http_logs/documents-191998-1k.json.bz2': '4c0b804e0dff3609f5ea440e89140b5c8530bbb07822e8049802065e8a7f940c',
+  '/benchmark/corpora/http_logs/documents-201998-1k.json.bz2': 'ab592f0b5acbc15c3063c869c7745b939d8ce27a6fb9a719476761a8f2dc09a1',
+  '/benchmark/corpora/http_logs/documents-211998-1k.json.bz2': 'a9282264ba8efb3fe00926a5105748ff777dfef113815f7f1308affe544c93ac',
+  '/benchmark/corpora/http_logs/documents-221998-1k.json.bz2': '38ce6c4dca1324f987f179baf963a4dd8f21badd23c4a8f7c8340a2833366044',
+  '/benchmark/corpora/http_logs/documents-231998-1k.json.bz2': '6e5ca4d3d034898f6a904f2ebbaa05d79e1087fde8e51fab8fd4739cbfc2f1a2',
+  '/benchmark/corpora/http_logs/documents-241998-1k.json.bz2': '1d67753ea0db5927edf98cefd084c42eccaa25914bde5593c60f21589d49bb36',
+  '/benchmark/corpora/nested/documents-1k.json.bz2': 'fbd72015bbc2036488a4d3e3717356c056ce0ea40ae6a39f5baba6fd6995f3e1',
+  '/benchmark/corpora/nyc_taxis/documents-1k.json.bz2': '58e9eec1da1b568609eaf962fc1abeb8fcf5ae1e61ef5988ec236a445ef76898',
+  '/benchmark/workloads/fc64258a9b2ed2451423d7758ca1c5880626c520.tar.gz': '7127ec3aeb6123f44b87319f54d3a83c1e129bb35198095bac44580099f3bf40',
+  '/k6-operator/3f43f7a5915587851f27063b8e28694a29a53f43': '87808985b4c5519b13673d1c1227250e6d215a710f04d5fe7c65c370105c7c0e',
+  '/sample-cdk/5f3e2b7d7459f7435bd9a1539ff7360663dded6f.tar.gz': '22467ad1d1f341918dfb98f36704bc3738c8a87c818c7decda4e2a18945af2b8',
+  '/raw/node/v22.14.0/node-v22.14.0-linux-arm64.tar.gz': '8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0',
+  '/raw/node/v22.14.0/node-v22.14.0-darwin-x64.tar.gz': '6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250',
+  '/raw/node/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz': 'e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42',
   '/raw/node/v22.14.0/node-v22.14.0-linux-x64.tar.gz': '9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2',
   '/raw/bubblewrap/bubblewrap_0.9.0-1ubuntu0.3_amd64.deb': '2461f1beee9cb04c8942739fe1a2b37e7b7c2a3d518f0779dc75f9245baa3094',
   '/raw/elastic/downloads/elasticsearch/elasticsearch-5.6.16.tar.gz': '6b035a59337d571ab70cea72cc55225c027ad142fbb07fd8984e54261657c77f',
@@ -88,7 +105,7 @@ function canonicalKey(key) {
   }
   if (typeof key === 'string' && key.startsWith('/raw/al2023/blobstore/')) return key.replace(/%2b/gi, '+');
   if (typeof key === 'string' && /^\/npm\/@[a-z0-9._-]+%2f[a-z0-9._-]+$/i.test(key)) return key.replace(/%2f/i, '/');
-  if (typeof key === 'string' && /^\/pypi\/simple\/[a-z0-9._-]+\/$/i.test(key)) return key.slice(0, -1);
+  if (typeof key === 'string' && /^\/(?:pypi|graalpy)\/simple\/[a-z0-9._-]+\/$/i.test(key)) return key.slice(0, -1);
   return key;
 }
 
@@ -113,7 +130,7 @@ function parseKey(key) {
   const [kind, originId] = parts;
   if (key === '/k6-operator/3f43f7a5915587851f27063b8e28694a29a53f43') {
     return {urls: [new URL(`https://codeload.github.com/grafana/k6-operator/tar.gz/${originId}`)], cdn: [],
-      digest: '87808985b4c5519b13673d1c1227250e6d215a710f04d5fe7c65c370105c7c0e'};
+      digest: pinnedRawArtifacts[key]};
   }
   if (kind === 'terraform-registry') {
     const [, provider, ...suffix] = parts;
@@ -151,6 +168,18 @@ function parseKey(key) {
   if (kind === 'pypi' && originId === 'packages' && parts.length >= 4) {
     return {urls: [new URL('./' + parts.slice(1).join('/'), 'https://files.pythonhosted.org/')], cdn: []};
   }
+  if (kind === 'graalpy' && originId === 'simple' && parts.length === 3 && /^[a-z0-9][a-z0-9._-]*$/i.test(parts[2])) {
+    return {urls: [new URL(`https://www.graalvm.org/python/wheels/${parts[2]}/`)], cdn: [], graalpyMetadata: true};
+  }
+  if (kind === 'graalpy' && originId === 'wheels' && parts.length === 3 && /^[A-Za-z0-9._+-]+\.whl$/.test(parts[2])) {
+    return {urls: [new URL(`https://gds.oracle.com/download/graalpy-wheels/${parts[2]}`)],
+      cdn: ['objectstorage.uk-london-1.oraclecloud.com']};
+  }
+  if (kind === 'graalpy' && originId === 'patches' && parts.length === 4 &&
+      /^\d+\.\d+\.\d+$/.test(parts[2]) && /^(?:metadata\.toml|[A-Za-z0-9._+-]+\.patch)$/.test(parts[3])) {
+    return {urls: [new URL(`https://raw.githubusercontent.com/oracle/graalpython/refs/heads/github/patches/${parts[2]}/graalpython/lib-graalpython/patches/${parts[3]}`)],
+      cdn: [], graalpyPatchIndex: parts[3] === 'metadata.toml'};
+  }
   if (key === '/maven/com/floragunn/search-guard-suite-plugin/7.10.2-53.5.0/search-guard-suite-plugin-7.10.2-53.5.0.zip') {
     return {urls: [new URL(key.slice('/maven/'.length), 'https://maven.search-guard.com/search-guard-suite-release/')], cdn: []};
   }
@@ -169,14 +198,14 @@ function parseKey(key) {
     return {urls: [new URL(`https://github.com/opensearch-project/opensearch-migrations/releases/download/${originId}/${parts[2]}`)], cdn: githubAssets};
   }
   if (key === '/sample-cdk/5f3e2b7d7459f7435bd9a1539ff7360663dded6f.tar.gz') {
-    return {urls: [new URL('https://codeload.github.com/aws-samples/amazon-opensearch-service-sample-cdk/tar.gz/5f3e2b7d7459f7435bd9a1539ff7360663dded6f')], cdn: [], digest: '22467ad1d1f341918dfb98f36704bc3738c8a87c818c7decda4e2a18945af2b8'};
+    return {urls: [new URL('https://codeload.github.com/aws-samples/amazon-opensearch-service-sample-cdk/tar.gz/5f3e2b7d7459f7435bd9a1539ff7360663dded6f')], cdn: [], digest: pinnedRawArtifacts[key]};
   }
   if (key === '/benchmark/workloads/fc64258a9b2ed2451423d7758ca1c5880626c520.tar.gz') {
-    return {urls:[new URL('https://codeload.github.com/opensearch-project/opensearch-benchmark-workloads/tar.gz/fc64258a9b2ed2451423d7758ca1c5880626c520')], cdn:[], digest:'7127ec3aeb6123f44b87319f54d3a83c1e129bb35198095bac44580099f3bf40'};
+    return {urls:[new URL('https://codeload.github.com/opensearch-project/opensearch-benchmark-workloads/tar.gz/fc64258a9b2ed2451423d7758ca1c5880626c520')], cdn:[], digest:pinnedRawArtifacts[key]};
   }
   if (/^\/benchmark\/corpora\/(geonames|http_logs|nested|nyc_taxis)\/[\w.-]+-1k(?:\.[\w.-]+)?$/.test(key)) {
     return {urls:[new URL(key.slice('/benchmark'.length), 'https://opensearch-benchmark-workloads.s3.amazonaws.com')], cdn:[],
-      optionalOffset: key.endsWith('.json.offset')};
+      digest: pinnedRawArtifacts[key], optionalOffset: key.endsWith('.json.offset')};
   }
   if (kind === 'console-editor') {
     const sources = {
@@ -188,14 +217,9 @@ function parseKey(key) {
     return {urls: [new URL(sources[originId])], cdn: []};
   }
   if (kind === 'raw' && originId === 'node') {
-    const digests = {
-      'node-v22.14.0-darwin-arm64.tar.gz': 'e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42',
-      'node-v22.14.0-darwin-x64.tar.gz': '6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250',
-      'node-v22.14.0-linux-x64.tar.gz': '9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2',
-      'node-v22.14.0-linux-arm64.tar.gz': '8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0',
-    };
-    if (parts.length !== 4 || parts[2] !== 'v22.14.0' || !Object.hasOwn(digests, parts[3])) throw new Error('Unpinned Node.js distribution');
-    return {urls: [new URL(`https://nodejs.org/dist/${parts[2]}/${parts[3]}`)], cdn: [], digest: digests[parts[3]]};
+    const digest = pinnedRawArtifacts[key];
+    if (parts.length !== 4 || parts[2] !== 'v22.14.0' || !digest) throw new Error('Unpinned Node.js distribution');
+    return {urls: [new URL(`https://nodejs.org/dist/${parts[2]}/${parts[3]}`)], cdn: [], digest};
   }
   if (kind === 'raw' && Object.hasOwn(rawOrigins, originId) && parts.length >= 3) {
     const [origin, cdn] = rawOrigins[originId];
@@ -297,7 +321,27 @@ async function packageIndex(route, response) {
   }
   const length = response.headers.get('content-length');
   if (length !== null && BigInt(length) !== BigInt(size)) throw new Error('Package index size mismatch');
-  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (route.graalpyMetadata) {
+    // The upstream wheel index is static HTML, not a PEP 691 JSON endpoint.
+    // Accept only its simple href-only anchors, and map downloads to one fixed origin.
+    const files = [];
+    for (const [, attributes] of text.matchAll(/<a\b([^>]*)>/gi)) {
+      const match = /^\s+href=(["'])([^"'<> \t\r\n]+)\1\s*$/.exec(attributes);
+      if (!match) throw new Error('Unsupported GraalPy wheel index link');
+      const url = new URL(match[2], route.urls[0]);
+      if (!allowed(url, ['gds.oracle.com']) || url.search ||
+          !/^\/download\/graalpy-wheels\/[A-Za-z0-9._+-]+\.whl$/.test(url.pathname) ||
+          (url.hash && !/^#sha256=[a-f0-9]{64}$/.test(url.hash))) {
+        throw new Error('Unsupported GraalPy wheel download URL');
+      }
+      const filename = url.pathname.split('/').at(-1);
+      files.push({filename, url: `/graalpy/wheels/${filename}`,
+        hashes: url.hash ? {sha256: url.hash.slice('#sha256='.length)} : {}});
+    }
+    return Buffer.from(JSON.stringify({meta: {'api-version': '1.0'}, files}));
+  }
+  const data = JSON.parse(text);
   function localFile(link, origin, prefix) {
     const url = new URL(link);
     if (!allowed(url, [origin]) || url.search || url.hash) throw new Error('Unsupported package download URL');
@@ -366,7 +410,8 @@ async function fetchPublicOnce(key, destination, {maxBytes = Infinity} = {}) {
         status: response.status, retryAfter: response.headers.get('retry-after'),
       });
     }
-    const type = response.headers.get('content-type')?.split(';')[0].trim() || 'application/octet-stream';
+    const type = route.graalpyMetadata ? 'application/vnd.pypi.simple.v1+json' :
+      response.headers.get('content-type')?.split(';')[0].trim() || 'application/octet-stream';
     const announced = response.headers.get('docker-content-digest');
     const length = response.headers.get('content-length');
     if ((route.manifest && !manifestTypes.includes(type)) || (announced && !/^sha256:[a-f0-9]{64}$/.test(announced)) ||
@@ -391,7 +436,7 @@ async function fetchPublicOnce(key, destination, {maxBytes = Infinity} = {}) {
     let file;
     try {
       file = await open(destination, 'wx', 0o600);
-      const index = route.npmMetadata || route.pypiMetadata;
+      const index = route.npmMetadata || route.pypiMetadata || route.graalpyMetadata;
       const input = index ? Readable.from([await packageIndex(route, response)]) : Readable.fromWeb(response.body);
       await pipeline(input, meter, file.createWriteStream());
       const digest = hash.digest('hex');
@@ -615,7 +660,7 @@ async function startProxy({host = '127.0.0.1', port = 0, resolve, catalog, obser
 
 function isPackageIndex(key) {
   const route = parseKey(key);
-  return Boolean(route.npmMetadata || route.pypiMetadata || route.terraformIndex) ||
+  return Boolean(route.npmMetadata || route.pypiMetadata || route.graalpyMetadata || route.graalpyPatchIndex || route.terraformIndex) ||
     /^\/raw\/alpine\/(?:v[0-9]+\.[0-9]+|edge)\/(?:main|community|testing)\/[a-z0-9_]+\/APKINDEX\.tar\.gz$/.test(key);
 }
 

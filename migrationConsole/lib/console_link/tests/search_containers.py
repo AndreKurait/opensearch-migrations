@@ -1,5 +1,6 @@
 from collections import namedtuple
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -65,8 +66,12 @@ def _ensure_custom_image_available(image: str) -> None:
         raise RuntimeError(f"Cannot find gradlew to build {image}")
 
     logger.info("Building Docker image on-demand: %s (task: :custom-es-images:%s)", image, task_name)
+    command = [str(gradlew), f":custom-es-images:{task_name}"]
+    if os.environ.get("CI_DEPENDENCY_REGISTRY_ENDPOINT"):
+        command = ["bash", str(gradlew.parent / ".github/scripts/build-custom-es-images.sh"),
+                   f":custom-es-images:{task_name}"]
     result = subprocess.run(
-        [str(gradlew), f":custom-es-images:{task_name}"],
+        command,
         cwd=str(gradlew.parent),
     )
     if result.returncode != 0:

@@ -38,6 +38,69 @@ function get(base, key, method = 'GET', headers = {}) {
   });
 }
 
+test('GraalPy wheel indexes, redirected wheels and versioned patches replay without origins', async t => {
+  const dir = await scratch(t);
+  const filename = 'pydantic_core-2.10.1-graalpy311-graalpy241_311_native-manylinux_2_28_x86_64.whl';
+  const wheel = Buffer.from('verified wheel fixture');
+  const wheelKey = `/graalpy/wheels/${filename}`;
+  const metadataKey = '/graalpy/patches/25.0.3/metadata.toml';
+  const patchKey = '/graalpy/patches/25.0.3/pydantic.patch';
+  const calls = mockFetch(t, [
+    new Response(`<html><a href="https://gds.oracle.com/download/graalpy-wheels/${filename}#sha256=${hash(wheel)}">wheel</a></html>`,
+      {headers: {'content-type': 'text/html'}}),
+    new Response(null, {status: 302, headers: {
+      location: 'https://objectstorage.uk-london-1.oraclecloud.com/p/public-fixture/n/fixture/b/gds-artifacts/o/wheel',
+    }}),
+    new Response(wheel),
+    new Response('[pydantic]\nrules = []\n'),
+    new Response('patch fixture'),
+  ]);
+  const entries = new Map();
+  const proxy = await startProxy({resolve: async key => {
+    if (!entries.has(key)) {
+      const file = path.join(dir, hash(key));
+      entries.set(key, {...await fetchPublic(key, file), path: file});
+    }
+    return entries.get(key);
+  }});
+  t.after(proxy.close);
+  const response = await get(proxy.url, '/graalpy/simple/pydantic-core/');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['content-type'], 'application/vnd.pypi.simple.v1+json');
+  const index = JSON.parse(response.body);
+  assert.deepEqual(index.files, [{filename, url: wheelKey, hashes: {sha256: hash(wheel)}}]);
+  assert.equal(hash((await get(proxy.url, wheelKey)).body), hash(wheel));
+  assert.equal((await get(proxy.url, metadataKey)).body.toString(), '[pydantic]\nrules = []\n');
+  assert.equal((await get(proxy.url, patchKey)).body.toString(), 'patch fixture');
+  assert.equal(calls[0].url.href, 'https://www.graalvm.org/python/wheels/pydantic-core/');
+  assert.equal(calls[3].url.href,
+    'https://raw.githubusercontent.com/oracle/graalpython/refs/heads/github/patches/25.0.3/graalpython/lib-graalpython/patches/metadata.toml');
+  const replay = await startProxy({resolve: async key => entries.get(key)});
+  t.after(replay.close);
+  for (const key of ['/graalpy/simple/pydantic-core/', wheelKey, metadataKey, patchKey]) {
+    assert.equal((await get(replay.url, key)).status, 200);
+  }
+  assert.equal(calls.length, 5);
+});
+
+test('GraalPy metadata rejects links outside the fixed public wheel path', async t => {
+  const dir = await scratch(t);
+  for (const href of [
+    'https://attacker.invalid/download/graalpy-wheels/example.whl',
+    'https://gds.oracle.com/other/example.whl',
+    'https://user:password@gds.oracle.com/download/graalpy-wheels/example.whl',
+    'http://gds.oracle.com/download/graalpy-wheels/example.whl',
+    'https://gds.oracle.com/download/graalpy-wheels/example.whl?token=other',
+  ]) {
+    mockFetch(t, [new Response(`<a href="${href}">wheel</a>`)]);
+    await assert.rejects(fetchPublic('/graalpy/simple/example', path.join(dir, hash(href))), /Unsupported GraalPy/);
+  }
+  for (const key of [
+    '/graalpy/wheels/../../secret.whl', '/graalpy/patches/main/metadata.toml',
+    '/graalpy/patches/25.0.3/../../secret.patch', '/graalpy/wheels/other.tar.gz',
+  ]) assert.throws(() => validateKey(key));
+});
+
 test('closing the proxy waits for a disconnected request handler before closing its backend', async t => {
   let entered, release, disconnected;
   const started = new Promise(resolve => { entered = resolve; });
@@ -462,4 +525,15 @@ test('Go proxy advertises checksum support and fetches signed data from its data
   for (const invalid of ['sumdb/elsewhere/supported', '../@v/base.mod', 'host:443/foo/@v/file.zip']) {
     assert.throws(() => validateKey(`/gomod/${invalid}`));
   }
+});
+
+test('benchmark corpus origin fills enforce the same pin used for cache freshness', async t => {
+  const dir = await scratch(t);
+  const key = '/benchmark/corpora/geonames/documents-2-1k.json.bz2';
+  const calls = mockFetch(t, [new Response('corrupt corpus')]);
+  const file = path.join(dir, 'corpus.bz2');
+  await assert.rejects(fetchPublic(key, file), /Artifact digest or size mismatch/);
+  assert.equal(calls[0].url.href,
+    'https://opensearch-benchmark-workloads.s3.amazonaws.com/corpora/geonames/documents-2-1k.json.bz2');
+  assert.equal(await stat(file).then(() => true, () => false), false);
 });

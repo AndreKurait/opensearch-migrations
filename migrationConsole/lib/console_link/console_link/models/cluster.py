@@ -395,7 +395,11 @@ class Cluster:
         # e.g. username:admin,password:admin.
         display_command = command.replace(f"basic_auth_password:{password_to_censor}", "basic_auth_password:********")
         logger.info(f"Executing command: {display_command}")
-        subprocess.run(command, shell=True)
+        try:
+            subprocess.run(command, shell=True, check=True)
+        except subprocess.CalledProcessError as error:
+            # Keep the failure actionable without exposing basic-auth options in its traceback.
+            raise subprocess.CalledProcessError(error.returncode, display_command) from None
 
     def fetch_all_documents(self, index_name: str, batch_size: int = 100) -> Generator[Dict[str, Any], None, None]:
         """
