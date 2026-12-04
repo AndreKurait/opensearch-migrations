@@ -55,6 +55,35 @@ class ExportReportTests(unittest.TestCase):
         MODULE.validate_report(self.output, report.name, self.source)
         self.assertEqual(report.read_bytes(), b"<coverage/>")
 
+    def test_no_findings_without_optional_uri_bases_is_valid(self):
+        value = copy.deepcopy(self.sarif)
+        value["runs"][0].pop("originalUriBaseIds")
+        value["runs"][0]["results"] = []
+        report = self.write_sarif(value)
+        MODULE.validate_report(self.output, report.name, self.source)
+        result = json.loads(report.read_text())["runs"][0]
+        self.assertEqual(result["results"], [])
+        self.assertEqual(result["tool"], value["runs"][0]["tool"])
+        self.assertEqual(result["originalUriBaseIds"]["%SRCROOT%"]["uri"],
+                         self.source.as_uri() + "/")
+
+    def test_absolute_guest_locations_without_uri_bases_are_valid(self):
+        value = self.with_location("file:///work/source/Example.java")
+        value["runs"][0].pop("originalUriBaseIds")
+        report = self.write_sarif(value)
+        MODULE.validate_report(self.output, report.name, self.source)
+        result = json.loads(report.read_text())["runs"][0]
+        self.assertEqual(result["results"][0]["message"], value["runs"][0]["results"][0]["message"])
+        self.assertEqual(result["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                         (self.source / "Example.java").as_uri())
+
+    def test_missing_uri_bases_does_not_allow_source_traversal(self):
+        value = self.with_location("../private")
+        value["runs"][0].pop("originalUriBaseIds")
+        self.write_sarif(value)
+        with self.assertRaisesRegex(ValueError, "traverses outside"):
+            MODULE.validate_report(self.output, "java.sarif", self.source)
+
     def test_symlink_cannot_upload_another_host_file(self):
         secret = self.root / "private"
         secret.write_text("private")

@@ -383,7 +383,7 @@ def test_run_benchmark_executes_correctly_no_auth(mocker):
                                  " --exclude-tasks=check-cluster-health"
                                  f" --target-host={cluster.endpoint} --workload={workload}"
                                  " --pipeline=benchmark-only"
-                                 " --test-mode --kill-running-processes --workload-params="
+                                 " --test-mode --kill-running-processes --on-error=abort --workload-params="
                                  "bulk_size:10,bulk_indexing_clients:1 "
                                  "--client-options=verify_certs:false,use_ssl:true", shell=True, check=True)
 
@@ -397,7 +397,7 @@ def test_run_benchmark_executes_correctly_sigv4_auth(mocker):
                                  " --exclude-tasks=check-cluster-health"
                                  f" --target-host={cluster.endpoint} --workload={workload}"
                                  " --pipeline=benchmark-only"
-                                 " --test-mode --kill-running-processes --workload-params="
+                                 " --test-mode --kill-running-processes --on-error=abort --workload-params="
                                  "bulk_size:10,bulk_indexing_clients:1 "
                                  "--client-options=verify_certs:false,use_ssl:true,"
                                  "amazon_aws_log_in:session,"
@@ -417,7 +417,7 @@ def test_run_benchmark_executes_correctly_basic_auth_and_https(mocker):
                                  " --exclude-tasks=check-cluster-health"
                                  f" --target-host={cluster.endpoint} --workload={workload}"
                                  " --pipeline=benchmark-only"
-                                 " --test-mode --kill-running-processes --workload-params="
+                                 " --test-mode --kill-running-processes --on-error=abort --workload-params="
                                  "bulk_size:10,bulk_indexing_clients:1 "
                                  "--client-options=use_ssl:true,"
                                  f"basic_auth_user:{auth_details['username']},"
@@ -661,6 +661,28 @@ def test_benchmark_cli_failure_stops_preparation(tmp_path, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError) as error:
         cluster.execute_benchmark_workload(workload="geonames")
     assert error.value.returncode == 17
+
+
+@pytest.mark.parametrize("version,prepared,legacy", [
+    ("ES 6.8", True, True),
+    ("ES 5.6", True, True),
+    ("ES 7.10", True, False),
+    ("OS 3.1", True, False),
+    (None, True, False),
+    ("ES 6.8", False, False),
+])
+def test_benchmark_legacy_types_only_for_prepared_legacy_workloads(mocker, monkeypatch, version, prepared, legacy):
+    if prepared:
+        monkeypatch.setenv("CI_BENCHMARK_WORKLOADS", "/tmp/prepared-workloads")
+    else:
+        monkeypatch.delenv("CI_BENCHMARK_WORKLOADS", raising=False)
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    cluster.version = version
+    run = mocker.patch("console_link.models.cluster.subprocess.run")
+    cluster.execute_benchmark_workload(workload="geonames")
+    command = run.call_args.args[0]
+    assert ("migration_legacy_types:true" in command) is legacy
+    assert "--on-error=abort" in command
 
 
 def test_benchmark_failure_does_not_expose_basic_auth(tmp_path, monkeypatch, caplog):
