@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { setTimeout: sleep } = require('node:timers/promises');
+const {startTiming} = require('./restore-timing.cjs');
 
 const DEFAULT_BYTES = 85_000_000_000;
 const PREFIX = 'migrations-public-deps-v1-';
@@ -351,7 +352,18 @@ function createStore(toolkit, options = {}) {
         if (entry.missing) return null;
         const { id } = locations.get(entry.digest);
         if (!pending.has(id)) {
-          const operation = limit(() => download(blobMap.get(id))).catch(error => { pending.delete(id); throw error; });
+          const queued = startTiming(blobKey(id), 'queue');
+          const operation = limit(async () => {
+            queued('success');
+            const timing = startTiming(blobKey(id), 'restore');
+            try {
+              await download(blobMap.get(id));
+              timing('success');
+            } catch (error) {
+              timing('failure');
+              throw error;
+            }
+          }).catch(error => { pending.delete(id); throw error; });
           pending.set(id, operation);
         }
         await pending.get(id);

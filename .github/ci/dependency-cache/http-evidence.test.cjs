@@ -57,16 +57,23 @@ test('real HTTP failure records survive the real post-action artifact upload and
   await fs.writeFile(path.join(dir, 'origin-requests.jsonl'), '');
   await fs.writeFile(path.join(dir, 'service.log'), lines.join('\n'));
   let uploaded;
+  let uploadedTiming;
   await finish({uploadArtifact: async (name, files, root) => {
     assert(name.startsWith('dependency-report-'));
     assert.equal(root, dir);
     const file = files.find(file => path.basename(file) === 'cache-http-evidence.json');
     assert(file, 'HTTP evidence must be included before service.log is removed');
     uploaded = JSON.parse(await fs.readFile(file, 'utf8'));
+    const timing = files.find(file => path.basename(file) === 'cache-restore-timing.json');
+    assert(timing, 'Restore timings must survive service directory cleanup');
+    uploadedTiming = JSON.parse(await fs.readFile(timing, 'utf8'));
   }});
   assert.equal(uploaded.failures.length, 5);
   assert.deepEqual(uploaded.failures.map(row => row.attempt), [1, 2, 3, 4, 5]);
   assert(uploaded.failures.every(row => row.serviceErrorCode === 'ServerBusy'));
+  assert.equal(uploadedTiming.records.length, 5);
+  assert(uploadedTiming.records.every(row => row.phase === 'archive' && row.outcome === 'failure'));
+  assert(!JSON.stringify(uploadedTiming).match(/private-key-canary|signature-canary|body-canary|token-canary/));
   assert(!JSON.stringify(uploaded).match(/private-key-canary|signature-canary|body-canary|token-canary/));
   assert(lines.some(line => line.includes('Cache archive at productionresultssa9.blob.core.windows.net failed')));
   assert.equal(process.exitCode, originalExitCode);

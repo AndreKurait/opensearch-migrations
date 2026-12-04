@@ -6,6 +6,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {receiptPath} = require('../../ci/dependency-cache/cli.cjs');
 const {readReceipt} = require('../../ci/dependency-cache/receipts.cjs');
 const {preserveHttpEvidence} = require('../../ci/dependency-cache/http-evidence.cjs');
+const {preserveRestoreTiming} = require('../../ci/dependency-cache/restore-timing.cjs');
 
 async function finish(artifactClient) {
   const dir = process.env.STATE_service_dir;
@@ -119,6 +120,7 @@ async function finish(artifactClient) {
   } finally {
     const log = await fs.readFile(path.join(dir, 'service.log'), 'utf8').catch(() => '');
     const httpEvidenceFile = await preserveHttpEvidence(dir, log);
+    const timingFile = await preserveRestoreTiming(dir, log);
     const origins = await fs.readFile(path.join(dir, 'origin-requests.jsonl'), 'utf8').catch(error => {
       if (error.code !== 'ENOENT') throw error;
       return null;
@@ -149,6 +151,7 @@ async function finish(artifactClient) {
       const originFile = path.join(dir, 'origin-requests.jsonl');
       const files = origins === null ? [] : [originFile];
       if (httpEvidenceFile) files.push(httpEvidenceFile);
+      if (timingFile) files.push(timingFile);
       if (origins === null) {
         const statusFile = path.join(dir, 'origin-report-status.txt');
         await fs.writeFile(statusFile, originSummary + '\n');

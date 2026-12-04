@@ -6,6 +6,7 @@ const { startStack, validateRows } = require('./stack.cjs');
 const { startAdapter } = require('./adapter.cjs');
 const { validateKey } = require('../proxy.cjs');
 const { repositories } = require('./repos.cjs');
+const {startTiming} = require('../restore-timing.cjs');
 const ociRepositories = new Set(repositories.filter(repo => repo.format === 'docker').map(repo => repo.name));
 
 function nativePath(key) {
@@ -89,13 +90,16 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
       for (const h of ['accept', 'if-none-match', 'range', 'if-range'])
         if (req.headers[h]) headers[h] = req.headers[h];
       let response;
+      const timing = startTiming(key, 'package-headers');
       try {
         response = await new Promise((resolve, reject) => {
           const upstream = http.request(new URL(target.path, stack.url), { method: req.method, headers }, resolve);
           upstream.once('error', reject);
           upstream.end();
         });
+        timing('success');
       } catch (error) {
+        timing('failure');
         // A disconnected local package service can still be served by the ordinary
         // digest-checked resolver. Strict replay surfaces the transport failure.
         if (coldAllowed && ['ECONNRESET', 'ECONNREFUSED', 'UND_ERR_SOCKET'].includes(error.code)) return false;
