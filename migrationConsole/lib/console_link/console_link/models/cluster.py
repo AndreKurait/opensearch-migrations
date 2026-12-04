@@ -4,6 +4,7 @@ from enum import Enum
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -379,6 +380,8 @@ class Cluster:
         client_options = ",".join(client_options_parts)
         logger.info(f"Running opensearch-benchmark with '{workload}' workload")
         workload_dir = os.environ.get("CI_BENCHMARK_WORKLOADS")
+        if workload_dir and re.match(r"^ES [56]\.", self.version or ""):
+            workload_params += ",migration_legacy_types:true"
         workload_arg = (f"--workload-path={shlex.quote(os.path.join(workload_dir, workload))}"
                         if workload_dir else f"--workload={workload}")
         command = (f"opensearch-benchmark run "
@@ -386,7 +389,7 @@ class Cluster:
                    f"--target-host={self.endpoint} "
                    f"{workload_arg} "
                    f"--pipeline=benchmark-only "
-                   "--test-mode --kill-running-processes "
+                   "--test-mode --kill-running-processes --on-error=abort "
                    f"--workload-params={workload_params} "
                    f"--client-options={client_options}")
         if test_procedure:

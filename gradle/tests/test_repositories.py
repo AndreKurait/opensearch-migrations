@@ -23,6 +23,7 @@ WRAPPER = REPO / "gradlew"
 MIRROR_ENV = (
     "MAVEN_REPOSITORY_URL", "MAVEN_REPOSITORY_USERNAME",
     "MAVEN_REPOSITORY_PASSWORD", "MAVEN_REPOSITORY_PASSWORD_FILE",
+    "CI_DEPENDENCY_CACHE_URL", "CI_DEPENDENCY_PROXY_URL",
 )
 
 
@@ -242,12 +243,37 @@ assert pluginManagement.repositories*.url*.toString() == ['https://plugins.gradl
 tasks.register('reportRepositories') {
     doLast {
         assert repositories*.url*.toString() == ['https://repo.maven.apache.org/maven2/']
+        assert System.getProperty('org.gradle.internal.http.socketTimeout') == null
         println('PUBLIC_DEFAULTS_OK')
     }
 }
 """)
         self.assertIn("PUBLIC_DEFAULTS_OK", self.run_gradle("reportRepositories"))
         self.assertEqual(self.server.requests, [])
+
+    def check_dependency_cache_read_timeout(self, expected):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.environment["MAVEN_REPOSITORY_URL"] = origin + "/maven/"
+        self.environment["CI_DEPENDENCY_PROXY_URL"] = origin
+        self.settings(self.project)
+        (self.project / "build.gradle").write_text(self.repositories() + f"""
+tasks.register('reportTimeout') {{
+    doLast {{
+        assert System.getProperty('org.gradle.internal.http.socketTimeout') == '{expected}'
+        println('CACHE_READ_TIMEOUT_OK')
+    }}
+}}
+""")
+        self.assertIn("CACHE_READ_TIMEOUT_OK", self.run_gradle("reportTimeout"))
+        self.assertEqual(self.server.requests, [])
+
+    def test_dependency_cache_allows_verified_cold_restore_before_first_byte(self):
+        self.check_dependency_cache_read_timeout("120000")
+
+    def test_dependency_cache_preserves_explicit_read_timeout(self):
+        (self.project / "gradle.properties").write_text(
+            "systemProp.org.gradle.internal.http.socketTimeout=7000\n")
+        self.check_dependency_cache_read_timeout("7000")
 
     def test_cache_failure_does_not_fall_back_to_public_repositories(self):
         self.server.error_status = 429

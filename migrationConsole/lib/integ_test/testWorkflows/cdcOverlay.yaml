@@ -9,6 +9,11 @@
 # By centralizing this logic, any change to the CDC traffic shape (e.g. new
 # replayer config fields, Kafka auth changes) is made in one place and picked
 # up by every caller.
+#
+# The small CDC fixtures reserve 250m CPU per proxy/replayer so a single-node
+# test cluster can schedule the replacement proxy alongside its old replica
+# during a rolling update. Schema defaults retain the CPU limits and memory
+# reservations; production configurations do not use this test overlay.
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
@@ -106,6 +111,7 @@ spec:
                     "proxyConfig": ({
                       "listenPort": 9201,
                       "noCapture": false,
+                      "resources": {"requests": {"cpu": "250m"}},
                       "podReplicas": $captureProxyPodReplicas,
                       "serviceType": "{{inputs.parameters.captureProxyServiceType}}"
                     } + (if $otelTraceCollectorEndpoint != "" then {
@@ -128,6 +134,7 @@ spec:
                     "replayerConfig": ({
                       "speedupFactor": {{inputs.parameters.speedupFactor}},
                       "useLocalStack": $useLocalStack,
+                      "resources": {"requests": {"cpu": "250m"}},
                       "podReplicas": $replayerPodReplicas
                     }
                     + (if $tupleS3Bucket != "" then {
@@ -228,6 +235,7 @@ spec:
                       "proxyConfig": ({
                         "listenPort": 9201,
                         "noCapture": false,
+                        "resources": {"requests": {"cpu": "250m"}},
                         "podReplicas": $captureProxyPodReplicas,
                         "serviceType": "{{inputs.parameters.captureProxyServiceType}}"
                       } + (if $otelTraceCollectorEndpoint != "" then {

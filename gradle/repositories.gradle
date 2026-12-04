@@ -25,6 +25,16 @@ ext.configureMavenRepositories = { RepositoryHandler handler, boolean plugins ->
         throw new GradleException('MAVEN_REPOSITORY_URL must be an absolute HTTP(S) URL without credentials, query, or fragment')
     }
 
+    // A cold, digest-verified cache restore can precede the first response byte.
+    // CI observed a correct 2 KB POM taking 106 seconds; Gradle defaults to 30.
+    // Apply this only to our configured loopback broker, preserving explicit overrides.
+    def dependencyCacheUrl = providers.environmentVariable('CI_DEPENDENCY_PROXY_URL').orNull
+    if (endpoint.scheme == 'http' && endpoint.host in ['127.0.0.1', 'localhost', '[::1]'] &&
+            endpoint.path == '/maven/' && dependencyCacheUrl == "http://${endpoint.rawAuthority}" &&
+            System.getProperty('org.gradle.internal.http.socketTimeout') == null) {
+        System.setProperty('org.gradle.internal.http.socketTimeout', '120000')
+    }
+
     def repositoryUsername = providers.environmentVariable('MAVEN_REPOSITORY_USERNAME').orNull
     def repositoryPassword = providers.environmentVariable('MAVEN_REPOSITORY_PASSWORD').orNull
     def repositoryPasswordFile = providers.environmentVariable('MAVEN_REPOSITORY_PASSWORD_FILE').orNull

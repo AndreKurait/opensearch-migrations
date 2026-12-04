@@ -37,6 +37,15 @@ class Test0006OpenSearchBenchmarkBackfill(MATestBase):
     def prepare_clusters(self):
         # Run OSB workloads against source cluster
         self.source_operations.run_test_benchmarks(cluster=self.source_cluster)
+        # Benchmark can exit successfully without executing any indexing tasks.
+        # Verify the fixture before taking a snapshot so an empty source cannot
+        # masquerade as a metadata or document-migration failure.
+        self.source_operations.check_doc_counts_match(
+            cluster=self.source_cluster,
+            expected_index_details=full_indices,
+            delay=5,
+            max_attempts=3,
+        )
 
     def verify_clusters(self):
         self.target_operations.check_doc_counts_match(cluster=self.target_cluster,
