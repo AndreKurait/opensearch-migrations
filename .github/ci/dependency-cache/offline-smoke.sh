@@ -92,6 +92,17 @@ if [[ -n "${GRADLE_BIN:-}" ]]; then
   gradle_dir=$(dirname "$(dirname "$(realpath "$GRADLE_BIN")")")
   args+=(--ro-bind "$gradle_dir" /tools/gradle --setenv GRADLE_BIN /tools/gradle/bin/gradle)
 fi
+if [[ -n "${CI_HERMETIC_CODEQL_BINARY:-}" ]]; then
+  codeql_binary=$(realpath -- "$CI_HERMETIC_CODEQL_BINARY")
+  [[ "$(basename "$codeql_binary")" == codeql && -x "$codeql_binary" ]] || {
+    echo 'Expected the executable installed by the pinned CodeQL setup action' >&2; exit 1;
+  }
+  codeql_dir=$(dirname "$codeql_binary")
+  [[ -d "$codeql_dir/java" && -d "$codeql_dir/qlpacks" ]] || {
+    echo 'Expected a complete CodeQL bundle including the Java extractor and query packs' >&2; exit 1;
+  }
+  args+=(--ro-bind "$codeql_dir" /tools/codeql)
+fi
 if (($# == 0)); then set -- /tools/bin/node /harness/smoke.cjs; fi
 # Ubuntu's AppArmor may deny unprivileged namespace creation. Avoid running the test tree as root:
 # temporarily grant this exact root-owned bwrap executable permission to create a user namespace.

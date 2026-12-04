@@ -1,0 +1,23 @@
+name: CodeQL cache verification
+on:
+  workflow_dispatch:
+    inputs:
+      cache-only:
+        type: boolean
+        default: true
+        description: Require published dependency cache entries for the full Java analysis
+permissions: {contents: read, actions: read, security-events: write, packages: read}
+cache-mode: read
+jobs:
+  record:
+    if: github.ref == 'refs/heads/main' && !inputs.cache-only
+    cache-mode: write
+    uses: ./.github/workflows/codeql-java.yml
+    with:
+      cache-only: false
+  replay:
+    if: github.ref != 'refs/heads/main' || inputs.cache-only
+    cache-mode: read
+    uses: ./.github/workflows/codeql-java.yml
+    with:
+      cache-only: ${{ inputs.cache-only }}

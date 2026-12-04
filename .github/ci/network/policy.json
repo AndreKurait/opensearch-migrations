@@ -375,6 +375,7 @@
       "nativePrivileges": false
     },
     "ci-jobs.yml/codeql-analyze": {
+      "cacheOnlyInput": true,
       "purposes": [
         "github",
         "bootstrap",
@@ -382,6 +383,9 @@
         "analysis"
       ],
       "nativePrivileges": false
+    },
+    "ci-jobs.yml/codeql-java-cached": {
+      "delegates": "./.github/workflows/codeql-java.yml"
     },
     "ci-jobs.yml/sonarqube-analysis": {
       "cacheOnlyInput": true,
@@ -414,7 +418,9 @@
       "nativePrivileges": false
     },
     "aws-cancelled-status.yml/identify": {
-      "purposes": ["github"],
+      "purposes": [
+        "github"
+      ],
       "nativePrivileges": false
     },
     "aws-cancelled-status.yml/reconcile": {
@@ -424,18 +430,24 @@
       "nativePrivileges": false
     },
     "aws-cancelled-status.yml/close-live": {
-      "purposes": ["github"],
+      "purposes": [
+        "github"
+      ],
       "nativePrivileges": false
     },
     "aws-pr-label.yml/signal": {
       "delegates": "./.github/workflows/aws-pr-label-signal.yml"
     },
     "aws-pr-label-signal.yml/record": {
-      "purposes": ["github"],
+      "purposes": [
+        "github"
+      ],
       "nativePrivileges": false
     },
     "aws-reporting-probe.yml/probe": {
-      "purposes": ["github"],
+      "purposes": [
+        "github"
+      ],
       "nativePrivileges": false
     },
     "aws-integration.yml/select": {
@@ -445,7 +457,9 @@
       "nativePrivileges": false
     },
     "aws-integration.yml/overview": {
-      "purposes": ["github"],
+      "purposes": [
+        "github"
+      ],
       "nativePrivileges": false
     },
     "aws-integration.yml/test": {
@@ -498,7 +512,9 @@
       "delegates": "opensearch-project/opensearch-build/.github/workflows/backport-pr.yml@be3c490f863e26ba1ed4377c142a3b8c1859567f"
     },
     "dependency-cache-check.yml/protocol": {
-      "purposes": ["github"],
+      "purposes": [
+        "github"
+      ],
       "nativePrivileges": true
     },
     "dependency-cache-check.yml/record": {
@@ -692,6 +708,24 @@
         "github"
       ],
       "nativePrivileges": false
+    },
+    "codeql-java.yml/analyze": {
+      "cacheOnlyInput": true,
+      "purposes": [
+        "github",
+        "bootstrap",
+        "package",
+        "ubuntu",
+        "dependency-services"
+      ],
+      "nativePrivileges": true,
+      "unreviewedForkSandbox": "vars.DEPENDENCY_PROXY_ENABLED == 'true'"
+    },
+    "codeql-cache-check.yml/record": {
+      "delegates": "./.github/workflows/codeql-java.yml"
+    },
+    "codeql-cache-check.yml/replay": {
+      "delegates": "./.github/workflows/codeql-java.yml"
     }
   },
   "version": "v2.22.4"

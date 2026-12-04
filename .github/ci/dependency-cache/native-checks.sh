@@ -64,20 +64,22 @@ case "$suite" in
         cp -- coverage/lcov.info /export/lcov.info
       '
     fi
-    # The host uploader opens one bounded ordinary file under the job temp directory. Never scan candidate output for uploadable paths.
-    python3 - "$CI_HERMETIC_OUTPUT_DIR" "$report" <<'PY'
-import os
-import stat
-import sys
-from pathlib import Path
-
-directory, expected = Path(sys.argv[1]), sys.argv[2]
-if set(os.listdir(directory)) != {expected}:
-    sys.exit("Unexpected contents in isolated coverage output")
-file_stat = (directory / expected).lstat()
-if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_nlink != 1 or not 0 < file_stat.st_size <= 32 * 1024**2:
-    sys.exit("Invalid isolated coverage report")
-PY
+    ;;
+  codeql-java)
+    : "${CI_HERMETIC_CODEQL_BINARY:?Missing trusted CodeQL CLI}"
+    : "${CI_HERMETIC_OUTPUT_DIR:?Missing SARIF output directory}"
+    report=java.sarif
+    "$launcher" bash -euc '
+      /tools/codeql/codeql database create /tmp/codeql-java \
+        --language=java --build-mode=none --source-root="$PWD" --threads=0
+      /tools/codeql/codeql database analyze /tmp/codeql-java \
+        codeql/java-queries:codeql-suites/java-code-scanning.qls \
+        --format=sarif-latest --output=/export/java.sarif \
+        --sarif-category=/language:java-kotlin --threads=0
+    '
     ;;
   *) echo 'Unsupported isolated repository check' >&2; exit 2 ;;
 esac
+# Uploaders open one bounded ordinary file, never a candidate-controlled directory tree.
+python3 "$(dirname -- "$0")/export_report.py" "$CI_HERMETIC_OUTPUT_DIR" "$report" \
+  "${CI_DEPENDENCY_TEST_SOURCE:-$(git rev-parse --show-toplevel)}"
