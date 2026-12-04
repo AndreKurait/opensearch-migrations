@@ -110,7 +110,6 @@ tasks.register('checkArtifacts') {
     if (createHash('sha256').update(wheel).digest('hex') !== wheelDigest) throw new Error('Python wheel integrity mismatch');
 
     // Temporary repair proof only: the cache implementation and workflow are unchanged from 2c3a.
-    if (process.env.CI_DEPENDENCY_STRICT_READ !== '1') throw new Error('Filelock repair proof requires strict cache reads');
     const filelockPath = '/pypi/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl';
     for (const [suffix, bytes, digest] of [
       ['.metadata', 2263, 'c71fbda13d5b811a01fdd58e3dedf82c73dc19df2197a88305ca95a4ca65f4b9'],

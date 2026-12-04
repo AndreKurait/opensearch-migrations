@@ -24,6 +24,8 @@ fi
 suite=${1:?Missing repository check}
 case "$suite" in
   protocol-smoke)
+    [[ ${CI_DEPENDENCY_STRICT_READ:-0} == 1 ]] || { echo 'Filelock repair proof requires strict broker reads' >&2; exit 1; }
+    echo 'Filelock repair strict broker mode verified'
     exec "$launcher" node .github/ci/dependency-cache/smoke.cjs
     ;;
   gradle-extended)
