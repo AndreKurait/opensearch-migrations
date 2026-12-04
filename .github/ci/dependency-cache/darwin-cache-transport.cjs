@@ -18,7 +18,7 @@ async function requestGitHub(url, phase, {method = 'GET', body, headers, signal}
     ({stdout} = await run('/usr/bin/python3', ['-I', helper, phase, url.hostname], {timeout: 10_000}));
   } catch (error) {
     const stages = {71: 'CACHE_DNS_FAILED', 72: 'CACHE_ROUTE_FAILED',
-      73: 'CACHE_ROUTE_POLICY_REJECTED', 74: 'CACHE_HELPER_OS_FAILED'};
+      73: 'CACHE_ROUTE_POLICY_REJECTED', 74: 'CACHE_HELPER_OS_FAILED', 75: 'EAI_AGAIN'};
     const code = stages[error.code] ||
       (Number.isInteger(error.code) ? `CACHE_HELPER_EXIT_${error.code}` :
         /^[A-Z][A-Z0-9_]{0,39}$/.test(error.code) ? error.code : 'CACHE_HELPER_FAILED');

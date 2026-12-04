@@ -10,7 +10,8 @@ import darwin_cache_route as route
 
 class CacheRoute(unittest.TestCase):
     def test_exit_codes_identify_stages_without_raw_error_output(self):
-        for error, expected in [(socket.gaierror(-3, 'secret-canary'), 71),
+        for error, expected in [(socket.gaierror(socket.EAI_NONAME, 'secret-canary'), 71),
+                                (socket.gaierror(socket.EAI_AGAIN, 'secret-canary'), 75),
                                 (subprocess.CalledProcessError(1, ['secret-canary']), 72),
                                 (ValueError('secret-canary'), 73), (OSError('secret-canary'), 74)]:
             with self.subTest(expected=expected), patch.object(route, 'authorize', side_effect=error), \

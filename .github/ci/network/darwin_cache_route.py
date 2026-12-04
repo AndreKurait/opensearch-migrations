@@ -33,8 +33,9 @@ def main(args):
     try:
         authorize(*args)
         return 0
-    except socket.gaierror:
-        return 71
+    except socket.gaierror as error:
+        # Preserve temporary resolver failures for the cache client's bounded retry policy.
+        return 75 if error.errno == socket.EAI_AGAIN else 71
     except subprocess.CalledProcessError:
         return 72
     except ValueError:
