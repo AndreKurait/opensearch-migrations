@@ -11,6 +11,16 @@ const http = require('node:http');
 const {startProxy, fetchPublic, validateKey} = require('./proxy.cjs');
 
 const manifestType = 'application/vnd.oci.image.manifest.v1+json';
+test('CodeQL bundle route rejects content that differs from the published digest', async t => {
+  const dir = await scratch(t);
+  const calls = mockFetch(t, [new Response('corrupt CodeQL bundle')]);
+  await assert.rejects(fetchPublic(
+    '/raw/codeql/codeql-bundle-v2.27.2/codeql-bundle-linux64.tar.zst',
+    path.join(dir, 'bundle.tar.zst'),
+  ), /mismatch/i);
+  assert.equal(calls[0].url.href,
+    'https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.2/codeql-bundle-linux64.tar.zst');
+});
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function scratch(t) {
   const dir = await mkdtemp(path.join(tmpdir(), 'artifact-proxy-'));

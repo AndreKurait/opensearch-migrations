@@ -96,10 +96,20 @@ jobs:
         with:
           gradle-cache-enabled: true
           dependency-proxy-enabled: true
+      - name: Restore verified CodeQL bundle through the dependency cache
+        id: codeql-bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/codeql-bundle-linux64.tar.zst"
+          curl --fail --silent --show-error --retry 3 \
+            "$CI_DEPENDENCY_PROXY_URL/raw/codeql/codeql-bundle-v2.27.2/codeql-bundle-linux64.tar.zst" -o "$bundle"
+          echo "f24406b1557c506133db1f972758ee64f14eb3587a53367a1bd737f24495ea97  $bundle" | sha256sum --check
+          echo "path=$bundle" >> "$GITHUB_OUTPUT"
       - name: Install CodeQL CLI
         id: codeql
         uses: github/codeql-action/setup-codeql@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4
-        with: {tools: linked, languages: java-kotlin}
+        with: {tools: '${{ steps.codeql-bundle.outputs.path }}', languages: java-kotlin}
       - name: Analyze Java in the isolated cache worker
         env:
           CI_DEPENDENCY_TEST_SOURCE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('{0}/candidate', github.workspace) || github.workspace }}
