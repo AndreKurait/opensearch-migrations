@@ -78,7 +78,7 @@ test('cache DNS completes asynchronously so an unreachable address can retry saf
 });
 
 for (const [exitCode, expected] of [[71, 'CACHE_DNS_FAILED'], [72, 'CACHE_ROUTE_FAILED'],
-  [73, 'CACHE_ROUTE_POLICY_REJECTED'], [74, 'CACHE_HELPER_OS_FAILED'], [1, 'CACHE_HELPER_EXIT_1'],
+  [73, 'CACHE_ROUTE_POLICY_REJECTED'], [74, 'CACHE_HELPER_OS_FAILED'], [75, 'EAI_AGAIN'], [1, 'CACHE_HELPER_EXIT_1'],
   ['ETIMEDOUT', 'ETIMEDOUT'], [undefined, 'CACHE_HELPER_FAILED']]) {
   test(`route helper failure ${exitCode} retains only its safe class`, async t => {
     const original = childProcess.execFile;
