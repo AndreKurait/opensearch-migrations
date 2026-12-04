@@ -9,6 +9,7 @@ const {pipeline} = require('node:stream/promises');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {pathToFileURL} = require('node:url');
 const {onHostedMac, requestGitHub} = require('./darwin-cache-transport.cjs');
+const {startTiming} = require('./restore-timing.cjs');
 
 const INDEX_BYTES = 32 * 1024 * 1024;
 const MAX_OBJECT_BYTES = 5_000_000_000;
@@ -160,10 +161,13 @@ async function safeRestore(
     throw new Error('Expected a single relative cache member');
   let response;
   for (let attempt = 1; attempt <= 5; attempt++) {
+    const timing = startTiming(primaryKey, 'metadata', attempt);
     try {
       response = await download(paths, primaryKey, restoreKeys);
+      timing('success');
       break;
     } catch (error) {
+      timing('failure');
       // Metadata is needed before the archive retry loop can help. Retry only
       // transient service/transport failures; credentials and misses stay terminal.
       const code = error?.cause?.code || error?.code;
@@ -184,6 +188,7 @@ async function safeRestore(
   for (let attempt = 1; attempt <= 5; attempt++) {
     let retryAfter = 0;
     const started = Date.now();
+    const timing = startTiming(primaryKey, 'archive', attempt);
     try {
       const data = await request(url, {redirect: 'error', signal: AbortSignal.timeout(15 * 60 * 1000)});
       if (!data.ok || !data.body) {
@@ -195,8 +200,10 @@ async function safeRestore(
         throw Object.assign(new Error('Cache archive HTTP error'), {code:`HTTP_${data.status}`});
       }
       await extractOne(data.body, paths[0], destination || path.resolve(paths[0]), maxBytes);
+      timing('success');
       break;
     } catch (error) {
+      timing('failure');
       const failure = safeFailure(url.hostname, 'archive', error);
       if (attempt === 5 || error.code === 'EEXIST' || /^HTTP_4(?!08|29)/.test(error.code)) throw failure;
       await delay(Math.min(30_000, Math.max(1000 * 2 ** (attempt - 1), Number.isFinite(retryAfter) ? retryAfter : 0)));
