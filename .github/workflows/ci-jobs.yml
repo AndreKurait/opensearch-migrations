@@ -865,10 +865,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-        - language: java-kotlin
-        - language: javascript-typescript
-        - language: python
+        language: ${{ fromJSON((inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && '["javascript-typescript","python"]' || '["java-kotlin","javascript-typescript","python"]') }}
     steps:
     # BEGIN generated network guard
     - name: Restrict runner and container egress
@@ -878,9 +875,9 @@ jobs:
         disable-telemetry: true
         allowed-endpoints: >-
           api.github.com:443 github.com:443 raw.githubusercontent.com:443 broker.actions.githubusercontent.com:443
-          objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443
-          repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443 www.graalvm.org:443 gds.oracle.com:443 objectstorage.uk-london-1.oraclecloud.com:443
-          binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443
+          ${{ !inputs.cache-only && 'objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 nodejs.org:443 registry.npmjs.org:443' || '' }}
+          ${{ !inputs.cache-only && 'repo.maven.apache.org:443 maven-central.storage-download.googleapis.com:443 repo1.maven.org:443 plugins.gradle.org:443 plugins-artifacts.gradle.org:443 services.gradle.org:443 downloads.gradle.org:443 corretto.aws:443 cdn.amazoncorretto.com:443 pypi.org:443 files.pythonhosted.org:443 www.graalvm.org:443 gds.oracle.com:443 objectstorage.uk-london-1.oraclecloud.com:443' || '' }}
+          ${{ !inputs.cache-only && 'binaries.sonarsource.com:443 sonarcloud.io:443 uploads.github.com:443' || '' }}
     - *enforce_unprivileged
     - *enforce_runtime_dns
     # END generated network guard
@@ -893,6 +890,16 @@ jobs:
     - uses: github/codeql-action/analyze@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4
       with:
         category: "/language:${{matrix.language}}"
+
+  codeql-java-cached:
+    if: >-
+      (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') &&
+      (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch')
+    name: CodeQL (java-kotlin)
+    permissions: {contents: read, actions: read, security-events: write, packages: read}
+    uses: ./.github/workflows/codeql-java.yml
+    with:
+      cache-only: ${{ inputs.cache-only }}
 
   sonarqube-analysis:
     if: *run_ci
