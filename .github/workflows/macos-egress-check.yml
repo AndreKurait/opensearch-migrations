@@ -20,4 +20,4 @@ jobs:
       target-version: OS_3.1
       test-ids: 0001,0002,0003,0006,0036
       test-image-task: :buildKit_customElasticsearch6823_amd64
-      release-ref: 4a49ed635f4c59b9ab983fbdfa46f224629029c6
+      release-ref: c31c0d6b16ba268f3132ef609b918a4bb325666a
