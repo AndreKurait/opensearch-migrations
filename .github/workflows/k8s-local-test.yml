@@ -79,6 +79,7 @@ jobs:
             ${{ !inputs.cache-only && 'maven.search-guard.com:443' || '' }}
             ${{ !inputs.cache-only && 'artifacts.alfresco.com:443' || '' }}
             ${{ !inputs.cache-only && 'gcr.io:443 codeload.github.com:443 proxy.golang.org:443 sum.golang.org:443' || '' }}
+            ${{ !inputs.cache-only && 'opensearch-benchmark-workloads.s3.amazonaws.com:443' || '' }}
       - name: Enforce Linux network policy before candidate checkout
         shell: bash
         working-directory: ${{ runner.temp }}

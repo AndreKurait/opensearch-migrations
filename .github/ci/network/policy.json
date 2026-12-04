@@ -587,7 +587,8 @@
         "console-image",
         "searchguard",
         "compatibility-images",
-        "k6-build"
+        "k6-build",
+        "benchmark"
       ],
       "nativePrivileges": true,
       "unreviewedForkSandbox": "false"
