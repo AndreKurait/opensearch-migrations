@@ -83,7 +83,11 @@ def validate_report(directory, expected, source_root):
             raise ValueError("Expected CodeQL analysis")
         rules += len(tool["driver"].get("rules", []))
         rules += sum(len(extension.get("rules", [])) for extension in tool.get("extensions", []))
-        root = run["originalUriBaseIds"]["%SRCROOT%"]
+        # CodeQL omits the optional URI-base map when it has no relative
+        # locations to encode (for example, a scan without findings).
+        root = run.setdefault("originalUriBaseIds", {}).setdefault(
+            "%SRCROOT%", {"uri": "file:///work/source/"},
+        )
         if root["uri"].rstrip("/") != "file:///work/source":
             raise ValueError("Unexpected CodeQL guest source root")
         for location in artifact_locations(run):
