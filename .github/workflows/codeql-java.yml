@@ -110,4 +110,3 @@ jobs:
           sarif_file: ${{ runner.temp }}/codeql-sarif/java.sarif
           checkout_path: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('{0}/candidate', github.workspace) || github.workspace }}
           category: /language:java-kotlin
-
