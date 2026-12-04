@@ -6,6 +6,8 @@ on:
         type: boolean
         default: false
 permissions: {contents: read, actions: read, security-events: write, packages: read}
+env:
+  CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
 jobs:
   analyze:
     name: CodeQL (java-kotlin)
