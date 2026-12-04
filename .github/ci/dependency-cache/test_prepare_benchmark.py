@@ -74,5 +74,48 @@ class LegacyBenchmarkScoring(unittest.TestCase):
                     prepare.legacy_search_templates(json.dumps(operations))
 
 
+class LegacyDateHistograms(unittest.TestCase):
+    def test_only_legacy_keys_change_and_all_interval_values_remain(self):
+        source = json.dumps([
+            {'name': 'hourly', 'body': {'date_histogram': {
+                'field': '@timestamp', 'calendar_interval': 'hour'}}},
+            {'name': 'fixed', 'body': {'date_histogram': {
+                'field': 'date', 'fixed_interval': '60d', 'time_zone': 'America/New_York'}}},
+        ])
+        template = prepare.legacy_interval_template(source, 2)
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                rendered = re.sub(
+                    r'{% if migration_legacy_types \| default\(false\) %}(.*?){% else %}(.*?){% endif %}',
+                    lambda match: match[1 if legacy else 2], template, flags=re.S,
+                )
+                expected = source
+                if legacy:
+                    expected = expected.replace('"calendar_interval"', '"interval"')
+                    expected = expected.replace('"fixed_interval"', '"interval"')
+                self.assertEqual(json.loads(rendered), json.loads(expected))
+
+    def test_pinned_interval_count_drift_is_rejected(self):
+        with self.assertRaises(ValueError):
+            prepare.legacy_interval_template('{"calendar_interval": "hour"}', 2)
+
+    def test_legacy_search_after_keeps_the_same_utc_instant_and_sort_direction(self):
+        source = json.dumps([
+            {'sort': [{'@timestamp': direction}], 'search_after': ['1998-06-10']}
+            for direction in ('asc', 'desc')
+        ])
+        template = prepare.legacy_http_search_after_template(source)
+        for legacy in (True, False):
+            rendered = re.sub(
+                r'{% if migration_legacy_types \| default\(false\) %}(.*?){% else %}(.*?){% endif %}',
+                lambda match: match[1 if legacy else 2], template, flags=re.S,
+            )
+            expected = json.loads(source)
+            if legacy:
+                for operation in expected:
+                    operation['search_after'] = [897436800000]
+            self.assertEqual(json.loads(rendered), expected)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,7 @@
 """Route the pinned test-mode corpus descriptors to the runner's bridge-local broker."""
 
 from pathlib import Path
+from datetime import datetime, timezone
 import json
 import re
 import sys
@@ -50,6 +51,38 @@ def legacy_search_templates(source):
     return source
 
 
+def legacy_interval_template(source, expected):
+    """ES 5/6 uses interval for both calendar and fixed date histograms."""
+    flag = 'migration_legacy_types | default(false)'
+    source, count = re.subn(
+        r'"(calendar_interval|fixed_interval)"(?=\s*:)',
+        lambda match: (
+            f'"{{% if {flag} %}}interval{{% else %}}{match[1]}{{% endif %}}"'
+        ),
+        source,
+    )
+    if count != expected:
+        raise ValueError('Unexpected pinned date histogram intervals')
+    return source
+
+
+def legacy_http_search_after_template(source):
+    """Older date sorts require the numeric equivalent of this pinned instant."""
+    instant = '1998-06-10'
+    epoch_millis = int(datetime.fromisoformat(instant).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    source, count = re.subn(
+        r'("search_after"\s*:\s*)(\["1998-06-10"\])',
+        lambda match: ''.join((
+            match[1], '{% if migration_legacy_types | default(false) %}',
+            json.dumps([epoch_millis]), '{% else %}', match[2], '{% endif %}',
+        )),
+        source,
+    )
+    if count != 2:
+        raise ValueError('Unexpected pinned HTTP-log search_after values')
+    return source
+
+
 def main(workloads, broker):
     upstream = 'https://dbyiw3u3rf9yr.cloudfront.net/corpora/'
     for workload in ('geonames', 'http_logs', 'nested', 'nyc_taxis'):
@@ -68,6 +101,12 @@ def main(workloads, broker):
         index.write_text(legacy_mapping_template(index.read_text()))
     operations = Path(workloads, 'geonames', 'operations', 'default.json')
     operations.write_text(legacy_search_templates(operations.read_text()))
+    for workload, expected in (('http_logs', 1), ('nested', 1), ('nyc_taxis', 6)):
+        operations = Path(workloads, workload, 'operations', 'default.json')
+        source = legacy_interval_template(operations.read_text(), expected)
+        if workload == 'http_logs':
+            source = legacy_http_search_after_template(source)
+        operations.write_text(source)
 
 
 if __name__ == '__main__':
