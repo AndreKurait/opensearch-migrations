@@ -41,6 +41,7 @@ const registries = {
 };
 // Share content pins between origin integrity checks and cache freshness.
 const pinnedRawArtifacts = {
+  '/raw/codeql/codeql-bundle-v2.27.2/codeql-bundle-linux64.tar.zst': 'f24406b1557c506133db1f972758ee64f14eb3587a53367a1bd737f24495ea97',
   '/benchmark/corpora/geonames/documents-2-1k.json.bz2': 'aaca8054f73c5a536598fea2f192405d83164d13680259a23fc9242904041c8f',
   '/benchmark/corpora/http_logs/documents-181998-1k.json.bz2': '60f1e941a1a8b629c25b1f4dbe2cfc412f3096473d08289fcb893422b8c71eeb',
   '/benchmark/corpora/http_logs/documents-191998-1k.json.bz2': '4c0b804e0dff3609f5ea440e89140b5c8530bbb07822e8049802065e8a7f940c',
@@ -73,6 +74,7 @@ const pinnedRawArtifacts = {
   '/raw/elastic/downloads/elasticsearch/elasticsearch-8.19.11-linux-x86_64.tar.gz': '9f78e28a97fdb163f0afde08681c21adf2fb252415d3024b7d42a943c5606ae4',
 };
 const rawOrigins = {
+  codeql: ['https://github.com/github/codeql-action/releases/download/', githubAssets],
   'msk-iam': ['https://github.com/aws/aws-msk-iam-auth/releases/download/', githubAssets],
   stern: ['https://github.com/stern/stern/releases/download/', githubAssets],
   'mount-s3': ['https://mountpoint-s3-release.s3.amazonaws.com/', []],

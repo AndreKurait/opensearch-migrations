@@ -1,6 +1,7 @@
 'use strict';
 
 const sources = [
+  ['codeql', 'raw', 'https://github.com/github/codeql-action/releases/download'],
   ['maven-central', 'maven', 'https://repo.maven.apache.org/maven2'],
   ['maven-plugins', 'maven', 'https://plugins.gradle.org/m2'],
   ['npm', 'npm', 'https://registry.npmjs.org'],
