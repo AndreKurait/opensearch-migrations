@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,9 @@ class ExportReportTests(unittest.TestCase):
         self.output.mkdir()
         self.source = self.root / "candidate"
         self.source.mkdir()
+        subprocess.run(["git", "init", "--quiet", str(self.source)], check=True)
+        (self.source / "Example.java").write_text("class Example {}")
+        subprocess.run(["git", "-C", str(self.source), "add", "Example.java"], check=True)
         self.sarif = {
             "version": "2.1.0",
             "runs": [{
@@ -93,6 +97,61 @@ class ExportReportTests(unittest.TestCase):
                     file.truncate(size)
                 with self.assertRaisesRegex(ValueError, "Invalid isolated report"):
                     MODULE.validate_report(self.output, report.name, self.source)
+
+    def with_location(self, uri):
+        value = copy.deepcopy(self.sarif)
+        value["runs"][0]["results"][0]["locations"] = [{
+            "physicalLocation": {"artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"}},
+        }]
+        return value
+
+    def test_repository_locations_are_preserved(self):
+        value = self.with_location("Example.java")
+        report = self.write_sarif(value)
+        MODULE.validate_report(self.output, report.name, self.source)
+        self.assertEqual(json.loads(report.read_text())["runs"][0]["results"], value["runs"][0]["results"])
+
+    def test_source_traversal_and_encoded_traversal_are_rejected(self):
+        for uri in ("../private", "%2e%2e/private", "folder/../../private", r"..\private"):
+            with self.subTest(uri=uri):
+                self.write_sarif(self.with_location(uri))
+                with self.assertRaises(ValueError):
+                    MODULE.validate_report(self.output, "java.sarif", self.source)
+
+    def test_symlink_source_cannot_target_private_host_content(self):
+        private = self.root / "private"
+        private.write_text("private")
+        (self.source / "escape.java").symlink_to(private)
+        subprocess.run(["git", "-C", str(self.source), "add", "escape.java"], check=True)
+        self.write_sarif(self.with_location("escape.java"))
+        with self.assertRaisesRegex(ValueError, "outside the checkout"):
+            MODULE.validate_report(self.output, "java.sarif", self.source)
+
+    def test_untracked_host_files_are_not_fingerprinted(self):
+        (self.source / "private.java").write_text("private")
+        self.write_sarif(self.with_location("private.java"))
+        with self.assertRaisesRegex(ValueError, "untracked host content"):
+            MODULE.validate_report(self.output, "java.sarif", self.source)
+
+    def test_absolute_guest_sources_are_mapped_to_the_checkout(self):
+        report = self.write_sarif(self.with_location("file:///work/source/Example.java"))
+        MODULE.validate_report(self.output, report.name, self.source)
+        location = json.loads(report.read_text())["runs"][0]["results"][0]["locations"][0]
+        self.assertEqual(location["physicalLocation"]["artifactLocation"]["uri"],
+                         (self.source / "Example.java").as_uri())
+
+    def test_indexed_source_locations_cannot_bypass_validation(self):
+        value = self.with_location("Example.java")
+        value["runs"][0]["artifacts"] = [{"location": {"uri": "../private"}}]
+        self.write_sarif(value)
+        with self.assertRaises(ValueError):
+            MODULE.validate_report(self.output, "java.sarif", self.source)
+
+    def test_external_reference_metadata_is_not_removed(self):
+        value = self.with_location("file:///home/worker/gradle/dependency.java")
+        report = self.write_sarif(value)
+        MODULE.validate_report(self.output, report.name, self.source)
+        self.assertEqual(json.loads(report.read_text())["runs"][0]["results"], value["runs"][0]["results"])
 
 
 if __name__ == "__main__":
