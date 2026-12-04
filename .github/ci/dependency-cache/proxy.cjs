@@ -32,6 +32,7 @@ const registries = {
   ecrpublic: {host: 'public.ecr.aws', realm: 'https://public.ecr.aws/token/', service: 'public.ecr.aws',
     cdn: [/^d[a-z0-9]+\.cloudfront\.net$/]},
   k8s: {host: 'registry.k8s.io', cdn: [k8sCdn,
+    'prod-registry-k8s-io-ca-central-1.s3.dualstack.ca-central-1.amazonaws.com',
     'prod-registry-k8s-io-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com',
     'prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com',
     'prod-registry-k8s-io-us-west-2.s3.dualstack.us-west-2.amazonaws.com']},

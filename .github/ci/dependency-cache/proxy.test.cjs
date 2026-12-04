@@ -403,6 +403,39 @@ test('OCI authenticates anonymously only to registry realm and drops the token o
   assert.equal(calls[3].headers.authorization, undefined);
 });
 
+test('Kubernetes blobs follow the exact Canada Central mirror with verified bytes', async t => {
+  const dir = await scratch(t);
+  const payload = 'public Kubernetes blob';
+  const digest = hash(payload);
+  const host = 'prod-registry-k8s-io-ca-central-1.s3.dualstack.ca-central-1.amazonaws.com';
+  const calls = mockFetch(t, [
+    new Response(null, {status: 307, headers: {location: `https://${host}/blob`}}),
+    new Response(payload),
+  ]);
+  const result = await fetchPublic(`/v2/k8s/ingress-nginx/kube-webhook-certgen/blobs/sha256:${digest}`,
+    path.join(dir, 'data'));
+  assert.equal(result.digest, digest);
+  assert.equal(await readFile(path.join(dir, 'data'), 'utf8'), payload);
+  assert.equal(calls[0].url.hostname, 'registry.k8s.io');
+  assert.equal(calls[1].url.hostname, host);
+  assert.equal(calls[1].headers.authorization, undefined);
+});
+
+test('Kubernetes redirects reject Canada mirror look-alikes and unlisted S3 buckets', async t => {
+  const dir = await scratch(t);
+  const redirects = [
+    'https://prod-registry-k8s-io-ca-central-1.s3.dualstack.ca-central-1.amazonaws.com.evil.test/blob',
+    'https://unlisted.s3.dualstack.ca-central-1.amazonaws.com/blob',
+    'https://prod-registry-k8s-io-ca-central-1.s3.dualstack.us-east-1.amazonaws.com/blob',
+  ];
+  const calls = mockFetch(t, redirects.map(location => new Response(null, {status: 307, headers: {location}})));
+  for (const location of redirects) {
+    await assert.rejects(fetchPublic(`/v2/k8s/ingress-nginx/kube-webhook-certgen/blobs/sha256:${hash('blob')}`,
+      path.join(dir, 'data')), /Unapproved upstream redirect/, location);
+  }
+  assert.equal(calls.length, redirects.length);
+});
+
 test('rejects token realms, redirects, inconsistent sizes, bad media types and corrupt digests', async t => {
   const dir = await scratch(t);
   const file = path.join(dir, 'data');
