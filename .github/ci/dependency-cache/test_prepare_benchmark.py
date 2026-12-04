@@ -19,7 +19,10 @@ class LegacyBenchmarkScoring(unittest.TestCase):
             {'name': 'bulk', 'operation-type': 'bulk'},
             {'name': 'decay_geo_gauss_script_score', 'operation-type': 'search', 'body': {
                 'query': {'script_score': {'query': {'match_all': {}}, 'script': {
-                    'source': "decayGeoGauss(params.origin, params.scale, params.offset, params.decay, doc['location'].value)",
+                    'source': (
+                        "decayGeoGauss(params.origin, params.scale, params.offset, "
+                        "params.decay, doc['location'].value)"
+                    ),
                     'params': {'origin': '52.37, 4.8951', 'scale': '500km', 'offset': '0km', 'decay': 0.1},
                 }}}}},
             {'name': 'field_value_script_score', 'operation-type': 'search', 'body': {
