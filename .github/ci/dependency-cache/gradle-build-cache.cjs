@@ -32,7 +32,7 @@ const allowed = () =>
 async function inventory(repo, token, request = fetch, {prefix, branch} = mainScope) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Missing repository for Gradle cache discovery');
   const keys = new Map();
-  const matchKey = new RegExp(`^${prefix}([a-f0-9]{32,64})-([a-f0-9]{64})$`);
+  const matchKey = new RegExp(`^${prefix}([a-f0-9]{32,64})-([a-f0-9]{64})(?:-native-([0-9]{1,9}))?$`);
   for (let page = 1; page <= 100; page++) {
     const entries = await require('./cache-metadata.cjs').listMainCaches({
       repository: repo,
@@ -44,7 +44,9 @@ async function inventory(repo, token, request = fetch, {prefix, branch} = mainSc
     });
     for (const row of entries) {
       const parsed = matchKey.exec(row.key);
-      if (parsed && row.ref === branch && !keys.has(parsed[1])) keys.set(parsed[1], parsed[2]);
+      if (!parsed || row.ref !== branch || keys.has(parsed[1])) continue;
+      if (!parsed[3]) keys.set(parsed[1], parsed[2]);
+      else if (Number(parsed[3]) <= maxBytes) keys.set(parsed[1], {digest: parsed[2], bytes: Number(parsed[3])});
     }
     if (entries.length < 100) break;
   }
@@ -91,11 +93,16 @@ async function openBuildCache({
       : inventory(process.env.GITHUB_REPOSITORY, process.env.INPUT_CATALOG_TOKEN, fetch, scope));
   // Discovery pages through repository metadata. Finish it before Gradle starts
   // its HTTP read timeout on the first task output request.
-  if (preloadInventory) await catalog();
+  if (preloadInventory || artifactTransport?.setGradleOutputs) {
+    const entries = await catalog();
+    artifactTransport?.setGradleOutputs?.(Array.from(entries, ([key, entry]) => ({key, entry}))
+      .filter(({entry}) => typeof entry === 'object').map(({key, entry}) => ({key, ...entry})));
+  }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gradle-output-'));
   async function lookup(key) {
     if (local.has(key)) return local.get(key);
     const digest = (await catalog()).get(key);
+    if (typeof digest === 'object' && digest) return artifactTransport ? {...digest, native: true} : null;
     if (!digest || used + maxBytes > localLimit) return null;
     const file = path.join(dir, randomUUID());
     const entry = prefix + key + '-' + digest;
@@ -142,13 +149,15 @@ async function openBuildCache({
     try {
       const item = await streamFile(req, file, maxBytes);
       await artifactTransport?.putGradleOutput(key, {file, ...item});
-      const remote = prefix + key + '-' + item.digest;
+      const native = scope === mainScope && Boolean(artifactTransport?.setGradleOutputs);
+      const remote = prefix + key + '-' + item.digest + (native ? `-native-${item.bytes}` : '');
       // Limit concurrent publishers' total traffic; ordinary reads of absent tasks do no archive lookups.
       const when = Math.max(nextWrite, Date.now());
       nextWrite = when + 1000;
       if (when > Date.now()) await delay(when - Date.now());
       await fs.mkdir(path.dirname(staging), { recursive: true, mode: 0o700 });
-      await fs.copyFile(file, staging);
+      if (native) await fs.writeFile(staging, item.digest);
+      else await fs.copyFile(file, staging);
       if (
         (await toolkit.saveCache([member], remote)) < 0 &&
         (await toolkit.restoreCache([member], remote, [], { lookupOnly: true })) !== remote
@@ -201,6 +210,13 @@ async function openBuildCache({
       }
       if (artifactTransport) {
         const response = await artifactTransport.getGradleOutput(key, req.method);
+        if (item.native && [404, 500, 502, 503, 504].includes(response.status)) {
+          await response.body?.cancel();
+          (await catalog()).delete(key);
+          metrics.misses++;
+          res.writeHead(404).end();
+          return true;
+        }
         if (response.status !== 200 || response.headers.get('x-checksum-sha256') !== item.digest) {
           await response.body?.cancel();
           throw new Error('OpenArtifact Gradle output verification failed');
@@ -208,6 +224,7 @@ async function openBuildCache({
         res.writeHead(200, {'content-length': item.bytes, 'content-type': 'application/octet-stream'});
         if (response.body) await pipeline(response.body, res);
         else res.end();
+        if (item.native && req.method === 'GET') metrics.restoredBytes += item.bytes;
         metrics.hits++;
         return true;
       }

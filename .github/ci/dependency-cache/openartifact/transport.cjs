@@ -56,6 +56,7 @@ function readModel(entries) {
 
 async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowed = false, reportMiss = () => {} }) {
   let stack, starting, closing;
+  let gradleOutputs = [];
   const hydrated = new Set();
   const observed = new Map();
   const published = new Map((reader?.entries || []).map((e) => [e.key, e]));
@@ -63,9 +64,9 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
     const imageIds = await require('./bootstrap.cjs').serviceImages(imageMode);
     if (reader?.entries || coldAllowed) {
       const plan = readModel(reader?.entries || []);
-      stack = await startStack({imageIds, mode, snapshot: plan.snapshot,
+      stack = await startStack({imageIds, mode, snapshot: plan.snapshot, gradleOutputs,
         storage: {type: 'github-actions', publish: imageMode === 'record'}});
-    } else if (mode === 'record') stack = await startStack({ imageIds, mode: 'record' });
+    } else if (mode === 'record') stack = await startStack({ imageIds, mode, gradleOutputs, storage: {type: 'github-actions', publish: imageMode === 'record'} });
     else throw new Error('An immutable published catalog is required for OpenArtifact playback');
   }
   return {
@@ -142,7 +143,13 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
       await starting;
       await stack.putGradleOutput(key, item);
     },
+    setGradleOutputs(rows) {
+      if (starting) throw new Error('Gradle catalog must be loaded before starting OpenArtifact');
+      gradleOutputs = rows;
+    },
     async getGradleOutput(key, method) {
+      starting ??= start();
+      await starting;
       return stack.getGradleOutput(key, method);
     },
     async observations() {
