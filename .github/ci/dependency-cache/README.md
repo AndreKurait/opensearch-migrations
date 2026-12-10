@@ -39,3 +39,7 @@ The job leaves dependency blobs, published indexes, main-worker receipts and
 bootstrap images intact. A manual dispatch defaults to a dry run; set `dry-run=false`
 to apply the same bounded policy. Retention reduces stored output bytes; it does
 not change GitHub billing budgets or bypass a cache-write spending limit.
+
+### GitHub Actions lookup pacing
+
+`DEPENDENCY_CACHE_READER_JOBS` is a repository Actions variable for the normal CI workflow. Set it to the expected number of simultaneous dependency readers across active workflows. Each reader spaces lookup starts by `ceil(60000 × readers / 1200)` milliseconds. The default of 48 gives 2.4 seconds per lookup. A two-reader run can use `2` for 100 milliseconds. Increasing concurrency while keeping that setting can trigger GitHub throttling. The manual Gradle trial accepts `fastLookups=true` to measure the two-reader setting independently of the repository configuration.

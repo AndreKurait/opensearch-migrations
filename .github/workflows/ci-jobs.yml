@@ -12,6 +12,7 @@ on:
 permissions: {contents: read, actions: read}
 
 env:
+  DEPENDENCY_CACHE_READER_JOBS: ${{ vars.DEPENDENCY_CACHE_READER_JOBS || '48' }}
   CI_DEPENDENCY_STRICT_READ: ${{ inputs.cache-only && '1' || '0' }}
   python-version: '3.11'
   java-version: '21'
