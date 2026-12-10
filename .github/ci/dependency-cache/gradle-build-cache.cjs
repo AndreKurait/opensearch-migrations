@@ -72,10 +72,10 @@ async function openBuildCache({
   trusted = allowed(),
   toolkit,
   getInventory,
+  preloadInventory = false,
   artifactTransport,
   workspace = process.cwd(),
 } = {}) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gradle-output-'));
   const scope = cacheScope();
   const {prefix} = scope;
   const write = scope === mainScope ? mode === 'record' && trusted : process.env.CI_GRADLE_CACHE_TRIAL_PHASE === 'cold';
@@ -89,6 +89,10 @@ async function openBuildCache({
     (keys ||= getInventory
       ? getInventory()
       : inventory(process.env.GITHUB_REPOSITORY, process.env.INPUT_CATALOG_TOKEN, fetch, scope));
+  // Discovery pages through repository metadata. Finish it before Gradle starts
+  // its HTTP read timeout on the first task output request.
+  if (preloadInventory) await catalog();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gradle-output-'));
   async function lookup(key) {
     if (local.has(key)) return local.get(key);
     const digest = (await catalog()).get(key);
