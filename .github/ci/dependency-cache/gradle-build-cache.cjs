@@ -9,7 +9,18 @@ const { pipeline } = require('node:stream/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 
 // Gradle hashes task inputs; the publisher hashes the serialized task output independently.
-const prefix = 'migrations-gradle-output-v1-';
+const mainScope = {prefix: 'migrations-gradle-output-v1-', branch: 'refs/heads/main'};
+
+function cacheScope() {
+  const trial = process.env.CI_GRADLE_CACHE_TRIAL;
+  if (!trial) return mainScope;
+  const branch = process.env.GITHUB_REF;
+  const sha = process.env.GITHUB_SHA;
+  if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || !branch?.startsWith('refs/heads/') ||
+      branch === mainScope.branch || !/^[0-9]{1,20}$/.test(trial) || !/^[a-f0-9]{40}$/.test(sha))
+    throw new Error('Gradle cache trials require a manually dispatched non-main branch and numeric trial ID');
+  return {branch, prefix: `migrations-gradle-trial-${sha}-${trial}-`};
+}
 const route = /^\/gradle-build-cache\/([0-9a-f]{32,64})$/;
 const maxBytes = 128 * 1024 ** 2;
 const localLimit = 2 * 1024 ** 3;
@@ -18,14 +29,14 @@ const allowed = () =>
   process.env.GITHUB_REF === 'refs/heads/main' &&
   ['push', 'schedule', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME);
 
-async function inventory(repo, token, request = fetch) {
+async function inventory(repo, token, request = fetch, {prefix, branch} = mainScope) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Missing repository for Gradle cache discovery');
   const keys = new Map();
   const matchKey = new RegExp(`^${prefix}([a-f0-9]{32,64})-([a-f0-9]{64})$`);
   for (let page = 1; page <= 100; page++) {
     const entries = await require('./cache-metadata.cjs').listMainCaches({
       repository: repo,
-      prefix,
+      prefix, branch,
       page,
       sort: 'last_accessed_at',
       token,
@@ -33,7 +44,7 @@ async function inventory(repo, token, request = fetch) {
     });
     for (const row of entries) {
       const parsed = matchKey.exec(row.key);
-      if (parsed && row.ref === 'refs/heads/main' && !keys.has(parsed[1])) keys.set(parsed[1], parsed[2]);
+      if (parsed && row.ref === branch && !keys.has(parsed[1])) keys.set(parsed[1], parsed[2]);
     }
     if (entries.length < 100) break;
   }
@@ -65,7 +76,9 @@ async function openBuildCache({
   workspace = process.cwd(),
 } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gradle-output-'));
-  const write = mode === 'record' && trusted;
+  const scope = cacheScope();
+  const {prefix} = scope;
+  const write = scope === mainScope ? mode === 'record' && trusted : process.env.CI_GRADLE_CACHE_TRIAL_PHASE === 'cold';
   const pending = new Map(),
     local = new Map();
   let keys,
@@ -75,7 +88,7 @@ async function openBuildCache({
   const catalog = () =>
     (keys ||= getInventory
       ? getInventory()
-      : inventory(process.env.GITHUB_REPOSITORY, process.env.INPUT_CATALOG_TOKEN));
+      : inventory(process.env.GITHUB_REPOSITORY, process.env.INPUT_CATALOG_TOKEN, fetch, scope));
   async function lookup(key) {
     if (local.has(key)) return local.get(key);
     const digest = (await catalog()).get(key);
