@@ -357,4 +357,4 @@ async function main(args) {
   throw new Error('Expected cloud-worker, launch, or record-worker -- COMMAND [ARGS]');
 }
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {launchCloud, receiptPath, receiptPattern, run, serve};
+module.exports = {githubReceipt, receiptKeys, launchCloud, receiptPath, receiptPattern, run, serve};

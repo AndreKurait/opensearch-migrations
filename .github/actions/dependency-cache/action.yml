@@ -3,7 +3,7 @@ description: Serve public build dependencies on demand and record protected main
 inputs:
   mode:
     required: true
-    description: read, record, or launch the private main publisher
+    description: read, record, publish on GitHub Actions, or launch the optional AWS publisher
   catalog-token:
     required: false
     description: Optional actions-read token for public default-branch cache metadata

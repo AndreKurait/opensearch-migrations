@@ -190,3 +190,21 @@ test('publisher inventory skips only exact default-branch archive versions and r
   assert.deepEqual(events.filter(event => event.op === 'lookup' && keys.includes(event.key)).map(e => e.key).sort(), keys.slice(1).sort());
   assert.deepEqual(events.filter(event => event.op === 'save').map(e => e.key), [keys[3]]);
 });
+
+test('a hosted worker can upload one digest and then publish its verified index', async t => {
+  const {store, dir, events} = await fixture(t);
+  const data = Buffer.from('hosted worker artifact');
+  const entry = make('/maven/example/example.jar', data, 1);
+  const source = path.join(dir, 'download');
+  const inventory = new Set();
+  await fs.writeFile(source, Buffer.alloc(data.length));
+  await assert.rejects(store.saveObject(entry, source, inventory));
+  await fs.writeFile(source, data);
+  await store.saveObject(entry, source, inventory);
+  await store.saveObject(entry, source, inventory);
+  await store.publish({entries: [entry], generation, inventory, materialize: assert.fail});
+  assert.equal(events.filter(event => event.op === 'save').length, 2);
+  const reader = await store.openReader();
+  try { assert.deepEqual(await fs.readFile((await reader.resolve(entry.key)).path), data); }
+  finally { await reader.close(); }
+});

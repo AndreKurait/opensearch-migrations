@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '../../ci/dependency-cache');
 
 async function start() {
   const mode = process.env.INPUT_MODE;
+  if (mode === 'publish') return require(path.join(root, 'hosted-publisher.cjs')).publish();
   if (mode === 'launch') return require(path.join(root, 'cli.cjs')).launchCloud();
   if (!['record', 'read'].includes(mode)) throw new Error('Unrecognized dependency proxy mode');
   if (mode === 'record' && (process.env.GITHUB_REF !== 'refs/heads/main' ||

@@ -219,7 +219,7 @@ async function inventoryBlobs(token, versionFor, list = require('./cache-metadat
   let pages = 0;
   try {
     for (let page = 1; page <= 100; page++) {
-      const rows = await list({repository: 'AndreKurait/opensearch-migrations', prefix, branch, token, page});
+      const rows = await list({repository: process.env.GITHUB_REPOSITORY, prefix, branch, token, page});
       pages++;
       for (const row of rows) {
         if (row.ref !== branch || typeof row.key !== 'string' || !row.key.startsWith(prefix)) continue;
@@ -376,7 +376,21 @@ function createStore(toolkit, options = {}) {
       },
     };
   }
-  return { publish, openReader };
+  async function saveObject(entry, source, inventory) {
+    const id = `object-${entry.digest}`;
+    const key = blobKey(id);
+    if (inventory.has(key)) return;
+    const file = relativeBlobPath(id);
+    if (!await store.exists(file, key)) {
+      await fs.mkdir(path.dirname(file), {recursive: true});
+      await verified(source, entry);
+      await fs.copyFile(source, file);
+      try { await store.save(file, key); }
+      finally { await fs.rm(file, {force: true}); }
+    }
+    inventory.add(key);
+  }
+  return { publish, openReader, saveObject };
 }
 
 let toolkitPromise;
