@@ -48,7 +48,7 @@ async function serve(store, mode, body, packageTransport) {
   try {
     if (process.env.GITHUB_ACTIONS === 'true' && process.env.CI_GRADLE_REMOTE_CACHE === 'true') {
       buildCache = await require('./gradle-build-cache.cjs').openBuildCache({
-        mode, toolkit: await require('./github-store.cjs').loadToolkit(),
+        mode, artifactTransport: packageTransport, toolkit: await require('./github-store.cjs').loadToolkit(),
       });
     }
     if (process.env.CODEBUILD_BUILD_ID && process.env.CI_RECOVERY_BUCKET && process.env.CI_SUITE) {
@@ -272,7 +272,7 @@ async function cloudWorker() {
   try {
     const github = require('./github-store.cjs');
     const versionFor = await require('./github-restore.cjs').cacheVersionCalculator();
-    const inventory = await github.inventoryBlobs(grant.catalogToken, versionFor);
+    const inventory = await github.inventoryBlobs(grant.catalogToken, versionFor, undefined, grant.repository || 'AndreKurait/opensearch-migrations');
     const result = await github.publish({inventory, entries: catalog.entries, materialize: catalog.materialize, generation: grant.generation});
     console.log(`Published ${result.entries} paths across ${result.blobs} entries (${result.bytes} bytes).`);
   } finally { await catalog.close(); }
@@ -308,7 +308,7 @@ async function launchPublisher() {
   try {
     // Pass the secret by a 0600 file. It must never appear in process arguments or CodeBuild metadata.
     const file = path.join(dir, 'grant.json');
-    const payload = JSON.stringify({...grant, generation, catalogToken: env.CI_CACHE_INVENTORY_TOKEN});
+    const payload = JSON.stringify({...grant, generation, repository: env.GITHUB_REPOSITORY, catalogToken: env.CI_CACHE_INVENTORY_TOKEN});
     if (Buffer.byteLength(payload) > 8192) throw new Error('Publication grant exceeds Parameter Store capacity');
     await fs.writeFile(file, payload, {mode: 0o600});
     await aws('ssm', 'put-parameter', '--name', parameter, '--type', 'SecureString', '--tier',
@@ -357,4 +357,4 @@ async function main(args) {
   throw new Error('Expected cloud-worker, launch, or record-worker -- COMMAND [ARGS]');
 }
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {launchCloud, receiptPath, receiptPattern, run, serve};
+module.exports = {githubReceipt, receiptKeys, launchCloud, receiptPath, receiptPattern, run, serve};

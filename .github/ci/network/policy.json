@@ -547,10 +547,21 @@
       "delegates": "./.github/workflows/dependency-cache-publish.yml"
     },
     "dependency-cache-sync.yml/seed": {
-      "delegates": "./.github/workflows/dependency-cache-publish.yml"
+      "purposes": [
+        "github"
+      ],
+      "nativePrivileges": false
     },
     "dependency-cache-sync.yml/sync": {
-      "delegates": "./.github/workflows/dependency-cache-publish.yml"
+      "purposes": [
+        "github",
+        "bootstrap",
+        "ubuntu",
+        "package",
+        "oci",
+        "kubernetes"
+      ],
+      "nativePrivileges": false
     },
     "dependency-cache-sync.yml/acknowledge": {
       "purposes": [
@@ -726,6 +737,9 @@
     },
     "codeql-cache-check.yml/replay": {
       "delegates": "./.github/workflows/codeql-java.yml"
+    },
+    "dependency-cache-sync.yml/legacy-sync": {
+      "delegates": "./.github/workflows/dependency-cache-publish.yml"
     }
   },
   "version": "v2.22.4"

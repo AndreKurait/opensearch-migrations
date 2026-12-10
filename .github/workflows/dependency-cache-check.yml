@@ -1,7 +1,12 @@
 name: Dependency cache protocol check
+run-name: ${{ inputs.trial && format('Gradle cache trial {0} · {1}', inputs.trial, inputs.phase) || github.event.pull_request.title || 'Dependency cache protocol check' }}
 on:
   workflow_dispatch:
     inputs:
+      trial: {type: string, default: "", description: Numeric namespace for a cross-run Gradle cache trial on a feature branch}
+      fastLookups: {type: boolean, default: false, description: Pace trial cache reads at 100 milliseconds per lookup}
+      trialCatalog: {type: boolean, default: false, description: Read the packed catalog previously published in this trial branch}
+      phase: {type: choice, default: cold, options: [cold, warm, changed], description: Gradle trial phase}
       record: {type: boolean, default: false, description: Record real main-worker accesses and trigger publication}
   pull_request:
     paths:
@@ -15,7 +20,7 @@ jobs:
   protocol:
     if: >-
       github.repository == 'AndreKurait/opensearch-migrations' && vars.DEPENDENCY_PROXY_ENABLED == 'true' &&
-      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.record)
+      !(github.event_name == 'workflow_dispatch' && ((github.ref == 'refs/heads/main' && inputs.record) || inputs.trial != ''))
     cache-mode: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -91,30 +96,41 @@ jobs:
         with: {ref: '${{ github.event.pull_request.head.sha }}', persist-credentials: false, path: candidate}
       - &install_tools
         uses: ./.github/actions/install-dependency-toolkit
-        env: {CI_DEPENDENCY_STRICT_READ: "${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}"}
+        env: {CI_DEPENDENCY_STRICT_READ: "${{ github.event_name == 'workflow_dispatch' && (inputs.record || inputs.trial != '') && '0' || '1' }}"}
       - &dependency_broker
         uses: ./.github/actions/dependency-cache
         env:
-          CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}
+          CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && (inputs.record || inputs.trial != '') && '0' || '1' }}
           CI_GRADLE_REMOTE_CACHE: 'true'
           CI_SERVICE_IMAGE_CACHE_KEY: dependency-service-images-v1-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/openartifact/images.json') }}
         with:
           catalog-token: ${{ github.token }}
           mode: ${{ github.event_name == 'workflow_dispatch' && inputs.record && github.ref == 'refs/heads/main' && 'record' || 'read' }}
       - &protocol_smoke
+        if: inputs.trial == ''
         name: Run real dependency clients inside the offline sandbox
         env:
           CI_DEPENDENCY_TEST_SOURCE: ${{ github.event_name == 'pull_request' && format('{0}/candidate', github.workspace) || github.workspace }}
-          CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}
+          CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && (inputs.record || inputs.trial != '') && '0' || '1' }}
         run: .github/ci/dependency-cache/native-checks.sh protocol-smoke
+
+      - name: Verify Gradle output through the isolated OpenArtifact service
+        if: github.event_name == 'workflow_dispatch'
+        run: node .github/ci/dependency-cache/openartifact/gradle-output.check.cjs
 
   record:
     if: >-
       github.repository == 'AndreKurait/opensearch-migrations' && vars.DEPENDENCY_PROXY_ENABLED == 'true' &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.record
+      github.event_name == 'workflow_dispatch' && ((github.ref == 'refs/heads/main' && inputs.record) ||
+      (github.ref != 'refs/heads/main' && inputs.trial != ''))
+    env:
+      DEPENDENCY_CACHE_READER_JOBS: ${{ inputs.trial != '' && inputs.fastLookups && '2' || '48' }}
+      CI_DEPENDENCY_BASE_BRANCH: ${{ inputs.trial != '' && inputs.trialCatalog && github.ref_name || 'main' }}
+      CI_GRADLE_CACHE_TRIAL: ${{ inputs.trial }}
+      CI_GRADLE_CACHE_TRIAL_PHASE: ${{ inputs.phase }}
     cache-mode: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 150
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
@@ -137,3 +153,16 @@ jobs:
       - *install_tools
       - *dependency_broker
       - *protocol_smoke
+      - name: Fetch the pinned Corretto JDK through the broker
+        if: inputs.trial != ''
+        id: corretto
+        run: node .github/ci/dependency-cache/corretto.cjs
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        if: inputs.trial != ''
+        with:
+          distribution: jdkfile
+          java-version: ${{ steps.corretto.outputs.java-version }}
+          jdkFile: ${{ steps.corretto.outputs.archive }}
+      - name: Verify real Gradle test outcomes with fresh workspace and Gradle home
+        if: inputs.trial != ''
+        run: .github/ci/dependency-cache/native-checks.sh gradle-cache-trial "$CI_GRADLE_CACHE_TRIAL_PHASE"

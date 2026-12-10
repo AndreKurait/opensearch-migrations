@@ -26,6 +26,10 @@ case "$suite" in
   protocol-smoke)
     exec "$launcher" node .github/ci/dependency-cache/smoke.cjs
     ;;
+  gradle-cache-trial)
+    case "${2:-}" in cold|warm|changed) ;; *) echo 'Invalid Gradle cache trial phase' >&2; exit 2;; esac
+    exec "$launcher" bash .github/ci/dependency-cache/gradle-cache-trial.sh "$2"
+    ;;
   gradle-extended)
     case "${2:-}" in spotlessCheck|publishToMavenLocal) ;; *) echo 'Unknown extended Gradle task' >&2; exit 2;; esac
     exec "$launcher" ./gradlew "$2"

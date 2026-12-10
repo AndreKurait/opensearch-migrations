@@ -61,8 +61,8 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
   const published = new Map((reader?.entries || []).map((e) => [e.key, e]));
   async function start() {
     const imageIds = await require('./bootstrap.cjs').serviceImages(imageMode);
-    if (reader?.entries) {
-      const plan = readModel(reader.entries);
+    if (reader?.entries || coldAllowed) {
+      const plan = readModel(reader?.entries || []);
       adapter = await startAdapter({ entries: plan.blobs, resolve: (key) => reader.resolve(key) });
       try {
         stack = await startStack({ imageIds, mode, storage: { type: 's3', ...adapter }, snapshot: plan.snapshot });
@@ -135,6 +135,14 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
       res.writeHead(response.statusCode, output);
       await pipeline(response, res);
       return true;
+    },
+    async putGradleOutput(key, item) {
+      starting ??= start();
+      await starting;
+      await stack.putGradleOutput(key, item);
+    },
+    async getGradleOutput(key, method) {
+      return stack.getGradleOutput(key, method);
     },
     async observations() {
       if (mode !== 'record' || !observed.size) return [];

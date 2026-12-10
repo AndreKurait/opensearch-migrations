@@ -21,7 +21,8 @@ async function fixture(t) {
   await fs.writeFile(path.join(dir, member), 'ordinary public cache bytes');
   await fs.writeFile(path.join(dir, 'extra'), 'second regular file');
   async function archive(names, output) {
-    await run('tar', ['--posix', '-C', dir, '--use-compress-program=zstd -q', '-cf', output, ...names]);
+    const flags = process.platform === 'darwin' ? ['--no-mac-metadata', '--no-xattrs'] : [];
+    await run('tar', [...flags, '--posix', '-C', dir, '--use-compress-program=zstd -q', '-cf', output, ...names], {env: {...process.env, COPYFILE_DISABLE: '1'}});
   }
   const source = path.join(dir, 'fixture.tar.zst');
   await archive([member], source);
@@ -231,4 +232,18 @@ test('metadata authentication failures are terminal and transient failures have 
     }), {code});
     assert.equal(attempts, limit);
   }
+});
+
+test('retries the untyped 429 returned by the GitHub toolkit RPC client', async () => {
+  let attempts = 0;
+  const delays = [];
+  await safeRestore(['member'], 'wanted', [], {
+    download: async () => {
+      if (++attempts === 1) throw new Error('Failed to GetCacheEntryDownloadURL: Rate limited: Failed request: (429) Too Many Requests');
+      return {ok: false};
+    },
+    delay: async ms => delays.push(ms),
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [1000]);
 });

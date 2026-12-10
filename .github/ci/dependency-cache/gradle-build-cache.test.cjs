@@ -44,6 +44,10 @@ test('a fresh PR fetches a trusted task output, verifies bytes, and rejects writ
   const writer = await start('record');
   assert.equal((await fetch(writer)).status, 404);
   assert.equal((await fetch(writer, { method: 'PUT', body: 'compiled task output' })).status, 200);
+  archives.clear();
+  const recovery = await start('record');
+  assert.equal((await fetch(recovery)).status, 404);
+  assert.equal((await fetch(recovery, { method: 'PUT', body: 'compiled task output' })).status, 200);
   const reader = await start('read');
   assert.equal(await (await fetch(reader)).text(), 'compiled task output');
   assert.equal((await fetch(reader, { method: 'PUT', body: 'replacement' })).status, 403);
