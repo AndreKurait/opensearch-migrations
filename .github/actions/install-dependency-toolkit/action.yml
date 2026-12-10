@@ -9,7 +9,20 @@ runs:
       with:
         path: ${{ runner.temp }}/dependency-toolkit-npm/_cacache
         key: dependency-toolkit-npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
-        fail-on-cache-miss: ${{ env.CI_DEPENDENCY_STRICT_READ == '1' }}
+        fail-on-cache-miss: false
+
+    - name: Back off before retrying a strict toolkit restore
+      if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: sleep "$((60 + RANDOM % 30))"
+
+    - name: Retry strict toolkit restore from GitHub Actions
+      if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      with:
+        path: ${{ runner.temp }}/dependency-toolkit-npm/_cacache
+        key: dependency-toolkit-npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
+        fail-on-cache-miss: true
 
     - name: Install dependency cache toolkit
       shell: bash
