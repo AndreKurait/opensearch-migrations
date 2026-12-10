@@ -22,7 +22,9 @@ async function start() {
   child.unref();
   await log.close();
   await fs.appendFile(process.env.GITHUB_STATE, `service_dir=${dir}\nservice_pid=${child.pid}\n`);
-  for (let i = 0; i < 600; ++i) {
+  // Cache service throttling can require multiple one-minute backoffs during startup.
+  const deadline = Date.now() + 10 * 60_000;
+  while (Date.now() < deadline) {
     const ready = await fs.readFile(path.join(dir, 'ready.json'), 'utf8').catch(() => null);
     if (ready) {
       for (const [key, value] of Object.entries(JSON.parse(ready))) {
