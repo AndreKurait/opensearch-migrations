@@ -100,8 +100,12 @@ async function openBuildCache({
     try {
       if (
         (await toolkit.restoreCache([cachePath(key)], entry, [], { maxBytes, destination: file })) !== entry
-      )
+      ) {
+        // The REST inventory can outlive an evicted archive. Let this writer
+        // publish the rebuilt task output after Gradle receives the miss.
+        (await catalog()).delete(key);
         return null;
+      }
       const st = await fs.lstat(file);
       if (!st.isFile() || st.size > maxBytes) throw new Error('Invalid Gradle output file');
       const hash = createHash('sha256');
