@@ -19,14 +19,12 @@ async function verify() {
     await writeFile(file, body);
     const imageIds = Object.fromEntries(Object.entries(images).map(([name, image]) => [name, image[process.env.RUNNER_ARCH]]));
     // A fresh reader imports only the package path and digest. Its volume starts empty.
-    const resource = 'org/example/native-cache-check/1/check.jar';
-    const snapshot = publish ? [] : [{repo: 'maven-central', key: resource, size: body.length,
-      digest, type: 'application/octet-stream', status: 200, accessed: Date.now()}];
-    stack = await startStack({imageIds, mode: 'read', storage: {type: 'github-actions', publish}, snapshot});
+    const gradleOutputs = publish ? [] : [{key, digest, bytes: body.length}];
+    stack = await startStack({imageIds, mode: 'read', storage: {type: 'github-actions', publish}, gradleOutputs});
     if (publish) await stack.putGradleOutput(key, {file, digest});
-    const response = publish ? await stack.getGradleOutput(key, 'GET') : await fetch(`${stack.url}/repos/maven-all/${resource}`);
+    const response = await stack.getGradleOutput(key, 'GET');
     assert.equal(response.status, 200);
-    if (publish) assert.equal(response.headers.get('x-checksum-sha256'), digest);
+    assert.equal(response.headers.get('x-checksum-sha256'), digest);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), body);
     console.log('OpenArtifact served verified Gradle output on the isolated runner.');
   } finally {
