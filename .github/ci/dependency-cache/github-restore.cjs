@@ -179,7 +179,8 @@ async function safeRestore(
       const code = metadataErrorCode(error);
       if (attempt === 5 || !/^(HTTP_(408|429|5\d\d)|ETIMEDOUT|ECONNRESET|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN)$/.test(code))
         throw error;
-      await delay(1000 * 2 ** (attempt - 1));
+      // GitHub meters lookups per minute. Spread throttled jobs across the next window.
+      await delay(code === 'HTTP_429' ? 60_000 + Math.floor(Math.random() * 15_000) : 1000 * 2 ** (attempt - 1));
     }
   }
   if (!response.ok) return undefined;

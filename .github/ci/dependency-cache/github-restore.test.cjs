@@ -245,5 +245,6 @@ test('retries the untyped 429 returned by the GitHub toolkit RPC client', async 
     delay: async ms => delays.push(ms),
   });
   assert.equal(attempts, 2);
-  assert.deepEqual(delays, [1000]);
+  assert.equal(delays.length, 1);
+  assert.ok(delays[0] >= 60_000 && delays[0] < 75_000);
 });
