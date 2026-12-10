@@ -311,7 +311,9 @@ function createStore(toolkit, options = {}) {
     const { blobs, locations } = layout(index.entries, index.version === 2);
     const blobMap = new Map(blobs.map(blob => [blob.id, blob]));
     const metrics = { indexKey: restoredIndexKey, archiveTransfers: 0, archivePayloadBytes: 0, catalogObjects: locations.size, restoredObjects: 0 };
-    const bulk = index.version === 2 && index.smallMavenPacks === true && /^\d+$/.test(process.env.CI_GRADLE_STRIPE || '')
+    const gradleBulkRead = [process.env.CI_GRADLE_STRIPE, process.env.CI_GRADLE_CACHE_TRIAL]
+      .some(value => /^\d+$/.test(value || ''));
+    const bulk = index.version === 2 && index.smallMavenPacks === true && gradleBulkRead
       ? mavenPacks(index.entries) : undefined;
     for (const blob of bulk?.blobs || []) blobMap.set(blob.id, blob);
     const evictedPacks = new Set();
