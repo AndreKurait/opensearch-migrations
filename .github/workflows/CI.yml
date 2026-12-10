@@ -1,5 +1,5 @@
 ---
-name: Full Gradle stripe 0 at 100 ms
+name: Full Gradle stripe 0 at 50 ms
 'on':
   workflow_dispatch: {}
 cache-mode: read
@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 env:
-  DEPENDENCY_CACHE_READER_JOBS: '2'
+  DEPENDENCY_CACHE_READER_JOBS: '1'
   CI_DEPENDENCY_STRICT_READ: "${{ inputs.cache-only && '1' || '0' }}"
   python-version: '3.11'
   java-version: '21'
