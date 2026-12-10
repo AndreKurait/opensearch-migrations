@@ -42,12 +42,15 @@ async function publish() {
       }
     }
     const generation = env.GITHUB_RUN_ID.padStart(20, '0') + env.GITHUB_RUN_ATTEMPT.padStart(4, '0') + Date.now();
-    const result = await store.publish({entries: [...entries.values()], inventory, generation,
+    const result = await store.publish({entries: [...entries.values()], inventory, generation, smallMavenPacks: true,
       async materialize(entry, file) {
+        // New packs reuse the already verified individual objects. The store
+        // verifies the bytes again before putting them into the archive.
+        if (await store.restoreObject(entry, file)) return;
         const data = await fetchPublic(entry.key, file);
         if (data?.digest !== entry.digest) throw new Error(`Cannot restore evicted object for ${entry.key}`);
       }});
-    console.log(`Published ${result.entries} paths and ${result.blobs} individual cache objects on GitHub Actions.`);
+    console.log(`Published ${result.entries} paths and ${result.blobs} cache blobs (individual objects and Maven packs) on GitHub Actions.`);
   } finally {
     await previous?.close();
     await fs.rm(dir, {recursive: true, force: true});

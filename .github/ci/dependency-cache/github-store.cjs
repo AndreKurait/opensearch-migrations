@@ -105,6 +105,12 @@ function layout(entries, individual = false) {
   return { blobs, locations };
 }
 
+// Gradle stripes share many small POMs and metadata files. Keep each canonical
+// object available and add bounded, digest-verified packs for these bulk readers.
+function mavenPacks(entries) {
+  return layout(entries.filter(entry => entry.key.startsWith('/maven/') && entry.size <= SMALL_BYTES));
+}
+
 function limiter(max) {
   let running = 0;
   const waiting = [];
@@ -238,11 +244,12 @@ async function inventoryBlobs(token, versionFor, list = require('./cache-metadat
 
 function createStore(toolkit, options = {}) {
   const store = toolkitStore(toolkit, options);
-  async function publish({ entries, materialize, generation, inventory, maxBytes = DEFAULT_BYTES }) {
+  async function publish({ entries, materialize, generation, inventory, maxBytes = DEFAULT_BYTES, smallMavenPacks = false }) {
     if (typeof generation !== 'string' || !/^[0-9]{1,40}$/.test(generation)) throw new Error('Invalid cache generation');
     const chosen = selectRecent(entries, maxBytes);
     const { blobs } = layout(chosen, true);
-    const index = JSON.stringify({ version: 2, generation, entries: chosen });
+    if (smallMavenPacks) blobs.push(...mavenPacks(chosen).blobs.filter(blob => blob.members.length > 1));
+    const index = JSON.stringify({ version: 2, generation, entries: chosen, ...(smallMavenPacks && {smallMavenPacks}) });
     const indexDigest = hash(index);
     const indexKey = `${INDEX}${generation}-${indexDigest}`;
     const temp = await stageDirectory(true);
@@ -304,6 +311,10 @@ function createStore(toolkit, options = {}) {
     const { blobs, locations } = layout(index.entries, index.version === 2);
     const blobMap = new Map(blobs.map(blob => [blob.id, blob]));
     const metrics = { indexKey: restoredIndexKey, archiveTransfers: 0, archivePayloadBytes: 0, catalogObjects: locations.size, restoredObjects: 0 };
+    const bulk = index.version === 2 && index.smallMavenPacks === true && /^\d+$/.test(process.env.CI_GRADLE_STRIPE || '')
+      ? mavenPacks(index.entries) : undefined;
+    for (const blob of bulk?.blobs || []) blobMap.set(blob.id, blob);
+    const evictedPacks = new Set();
     const pending = new Map();
     const limit = limiter(4);
     let closed = false;
@@ -330,16 +341,34 @@ function createStore(toolkit, options = {}) {
               await fs.copyFile(file, out);
             }
           } else {
-            const { offset } = locations.get(entry.digest);
+            const { offset } = (bulk?.locations.get(entry.digest)?.id === blob.id ? bulk.locations : locations).get(entry.digest);
             if (entry.size) await pipeline(createReadStream(file, { start: offset, end: offset + entry.size - 1 }), createWriteStream(out));
             else await fs.writeFile(out, '');
             await verified(out, entry);
           }
         }
       } catch (error) {
-        await Promise.all(blob.members.map(entry => fs.rm(path.join(temp, entry.digest), { force: true })));
+        if (error.code !== 'CACHE_MISS') await Promise.all(blob.members.map(entry => fs.rm(path.join(temp, entry.digest), { force: true })));
         throw error;
       } finally { await fs.rm(file, { force: true }); }
+    }
+    async function restore(id) {
+      if (!pending.has(id)) {
+        const queued = startTiming(blobKey(id), 'queue');
+        const operation = limit(async () => {
+          queued('success');
+          const timing = startTiming(blobKey(id), 'restore');
+          try {
+            await download(blobMap.get(id));
+            timing('success');
+          } catch (error) {
+            timing('failure');
+            throw error;
+          }
+        }).catch(error => { pending.delete(id); throw error; });
+        pending.set(id, operation);
+      }
+      await pending.get(id);
     }
     return {
       generation: index.generation,
@@ -351,22 +380,15 @@ function createStore(toolkit, options = {}) {
         if (!entry) throw missingCache(`Dependency ${key} is outside the published working set; record it with the trusted warmer`);
         if (entry.missing) return null;
         const { id } = locations.get(entry.digest);
-        if (!pending.has(id)) {
-          const queued = startTiming(blobKey(id), 'queue');
-          const operation = limit(async () => {
-            queued('success');
-            const timing = startTiming(blobKey(id), 'restore');
-            try {
-              await download(blobMap.get(id));
-              timing('success');
-            } catch (error) {
-              timing('failure');
-              throw error;
-            }
-          }).catch(error => { pending.delete(id); throw error; });
-          pending.set(id, operation);
+        const packed = bulk?.locations.get(entry.digest)?.id;
+        if (packed && packed !== id && !evictedPacks.has(packed)) {
+          try { await restore(packed); }
+          catch (error) {
+            if (error.code !== 'CACHE_MISS') throw error;
+            evictedPacks.add(packed);
+          }
         }
-        await pending.get(id);
+        if (!packed || packed === id || evictedPacks.has(packed)) await restore(id);
         return { path: path.join(temp, entry.digest), digest: entry.digest, size: entry.size, type: entry.type };
       },
       async close() {
@@ -390,7 +412,12 @@ function createStore(toolkit, options = {}) {
     }
     inventory.add(key);
   }
-  return { publish, openReader, saveObject };
+  async function restoreObject(entry, destination) {
+    const id = `object-${entry.digest}`;
+    const key = blobKey(id);
+    return await store.publicationRestore(relativeBlobPath(id), key, [], false, {destination, maxBytes:entry.size}) === key;
+  }
+  return { publish, openReader, saveObject, restoreObject };
 }
 
 let toolkitPromise;

@@ -208,3 +208,29 @@ test('a hosted worker can upload one digest and then publish its verified index'
   try { assert.deepEqual(await fs.readFile((await reader.resolve(entry.key)).path), data); }
   finally { await reader.close(); }
 });
+
+test('Gradle reads a small Maven pack once and can recover each object after pack eviction', async t => {
+  const {store, backend} = await fixture(t);
+  const oldStripe = process.env.CI_GRADLE_STRIPE;
+  process.env.CI_GRADLE_STRIPE = '0';
+  t.after(() => {
+    if (oldStripe === undefined) delete process.env.CI_GRADLE_STRIPE;
+    else process.env.CI_GRADLE_STRIPE = oldStripe;
+  });
+  const first = 'first';
+  let second = 'second';
+  while (!digest(second).startsWith(digest(first).slice(0, 2))) second += '.';
+  const contents = new Map([['/maven/a.pom', first], ['/maven/b.pom', second]]);
+  const entries = [...contents].map(([key, data]) => make(key, data, 1));
+  await store.publish({entries, generation, smallMavenPacks: true, materialize: (e, f) => fs.writeFile(f, contents.get(e.key))});
+  for (const expectedTransfers of [1, 2]) {
+    const reader = await store.openReader();
+    try {
+      for (const [key, text] of contents) {
+        assert.equal(await fs.readFile((await reader.resolve(key)).path, 'utf8'), text);
+      }
+      assert.equal(reader.metrics.archiveTransfers, expectedTransfers);
+    } finally { await reader.close(); }
+    backend.delete([...backend.keys()].find(key => key.includes('blob-pack-')));
+  }
+});
