@@ -8,6 +8,7 @@ async function listMainCaches({
   sort = 'created_at',
   token,
   request = fetch,
+  delay = require('node:timers/promises').setTimeout,
   branch = 'refs/heads/main',
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || !branch.startsWith('refs/heads/'))
@@ -24,7 +25,16 @@ async function listMainCaches({
   async function get(auth) {
     const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'opensearch-migrations-ci' };
     if (auth) headers.Authorization = `Bearer ${auth}`;
-    return request(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await request(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+        if (response.status < 500 || attempt === 3) return response;
+        await response.body?.cancel();
+      } catch (error) {
+        if (attempt === 3) throw error;
+      }
+      await delay(1000 * 2 ** attempt + Math.floor(Math.random() * 500));
+    }
   }
   let result = await get(token);
   // Trusted publishers can wait for their hourly quota instead of discarding a receipt.
