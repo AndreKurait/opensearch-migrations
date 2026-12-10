@@ -73,7 +73,7 @@ function validateRows(snapshot) {
 }
 
 async function startStack({ imageIds, mode = 'record', storage = { type: 'filesystem' }, snapshot = [] } = {}) {
-  if (!['read', 'record'].includes(mode) || !['filesystem', 's3'].includes(storage.type))
+  if (!['read', 'record'].includes(mode) || !['filesystem', 's3', 'github-actions'].includes(storage.type))
     throw new Error('Invalid OpenArtifact worker configuration');
   validateRows(snapshot);
   const bootstrap = imageIds || (process.env.CI_BOOTSTRAP_IMAGE_IDS && JSON.parse(process.env.CI_BOOTSTRAP_IMAGE_IDS));
@@ -161,6 +161,28 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
       OPENARTIFACT_RECOVERY_JOURNAL_ENABLED: 'false',
       STORAGE_PRESIGN_DOWNLOADS: 'false',
     };
+    const credentialMount = [];
+    if (storage.type === 'github-actions') {
+      const results = process.env.ACTIONS_RESULTS_URL;
+      const token = process.env.ACTIONS_RUNTIME_TOKEN;
+      const readers = process.env.DEPENDENCY_CACHE_READER_JOBS || '1';
+      if (!token || !/^[1-9][0-9]{0,2}$/.test(readers)) throw new Error('Invalid native cache job configuration');
+      if (storage.publish && !(process.env.GITHUB_REF === 'refs/heads/main' &&
+          ['push', 'schedule', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME)))
+        throw new Error('Only trusted main workers publish native cache blobs');
+      const relay = await require('./cache-egress.cjs').cacheEgress(gateway, results);
+      cleanup.push(() => relay.close());
+      const credentials = project + '-credentials';
+      await docker(['volume', 'create', credentials]);
+      cleanup.push(() => docker(['volume', 'rm', credentials]));
+      await docker(['run', '--rm', '-i', '--network=none', '--pull=never', '--entrypoint', 'sh',
+        '-v', `${credentials}:/credentials`, localImages.postgres, '-ec',
+        'umask 077; cat > /credentials/token; chown 10001:10001 /credentials/token'], token);
+      credentialMount.push('-v', `${credentials}:/credentials:ro`);
+      Object.assign(config, {ACTIONS_RESULTS_URL: results, ACTIONS_RUNTIME_TOKEN_FILE: '/credentials/token',
+        HTTPS_PROXY: relay.url, NO_PROXY: 'localhost,127.0.0.1,db',
+        STORAGE_OPTIONS: `publish=${Boolean(storage.publish)},publishMode=immediate,concurrentJobs=${readers},concurrentPublishers=1`});
+    }
     if (storage.type === 's3') {
       const endpoint = new URL(storage.url);
       if (
@@ -217,9 +239,12 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
       appEnv,
       '-v',
       `${volume}:/var/lib/artifacts`,
+      ...credentialMount,
       localImages.openartifact,
     ]);
     cleanup.push(() => docker(['rm', '-fv', app]));
+    if (storage.type === 'github-actions' && storage.publish)
+      cleanup.push(() => docker(['stop', '--time', '120', app]));
     let authority;
     if (mode === 'read') {
       // Docker omits published ports on --internal networks. A host loopback relay reaches this one IP without giving the web container a default route.
