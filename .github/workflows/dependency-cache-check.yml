@@ -1,4 +1,5 @@
 name: Dependency cache protocol check
+run-name: ${{ inputs.trial && format('Gradle cache trial {0} · {1}', inputs.trial, inputs.phase) || github.event.pull_request.title || 'Dependency cache protocol check' }}
 on:
   workflow_dispatch:
     inputs:
