@@ -148,6 +148,16 @@ jobs:
       - *install_tools
       - *dependency_broker
       - *protocol_smoke
+      - name: Fetch the pinned Corretto JDK through the broker
+        if: inputs.trial != ''
+        id: corretto
+        run: node .github/ci/dependency-cache/corretto.cjs
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        if: inputs.trial != ''
+        with:
+          distribution: jdkfile
+          java-version: ${{ steps.corretto.outputs.java-version }}
+          jdkFile: ${{ steps.corretto.outputs.archive }}
       - name: Verify real Gradle test outcomes with fresh workspace and Gradle home
         if: inputs.trial != ''
         run: .github/ci/dependency-cache/native-checks.sh gradle-cache-trial "$CI_GRADLE_CACHE_TRIAL_PHASE"
