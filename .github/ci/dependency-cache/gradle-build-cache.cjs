@@ -65,7 +65,10 @@ async function publishInventory() {
   await fs.writeFile(indexMember, data);
   try {
     const toolkit = await require('./github-store.cjs').loadToolkit();
-    const id = await toolkit.saveCache([indexMember], indexPrefix + indexDigest(data));
+    const key = indexPrefix + indexDigest(data);
+    const id = await toolkit.saveCache([indexMember], key);
+    if (id < 0 && await toolkit.restoreCache([indexMember], key, [], {lookupOnly: true}) !== key)
+      throw new Error('Gradle inventory was not saved to GitHub Actions Cache');
     console.log(`Gradle inventory contains ${keys.size} entries (cache ID ${id})`);
   } finally { await fs.rm(indexMember, {force: true}); }
 }
@@ -285,6 +288,6 @@ async function openBuildCache({
     },
   };
 }
-module.exports = { openBuildCache, inventory };
+module.exports = { openBuildCache, inventory, publishInventory };
 
 if (require.main === module) publishInventory().catch(error => { console.error(error.message); process.exitCode = 1; });

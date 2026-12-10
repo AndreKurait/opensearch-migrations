@@ -133,7 +133,8 @@ jobs:
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         env: {INPUT_CATALOG_TOKEN: '${{ github.token }}'}
-        run: node .github/ci/dependency-cache/gradle-build-cache.cjs
+        uses: ./.github/actions/dependency-cache
+        with: {mode: gradle-inventory}
   legacy-sync:
     needs: ingest
     concurrency:
