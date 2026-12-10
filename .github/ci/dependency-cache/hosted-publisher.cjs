@@ -9,13 +9,17 @@ const {githubReceipt, receiptKeys} = require('./cli.cjs');
 
 async function publish() {
   const env = process.env;
-  if (env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
-    throw new Error('Dependency publication requires a main workflow dispatch');
+  const trial = env.CI_TRIAL_CATALOG === 'true';
+  const main = env.GITHUB_REF === 'refs/heads/main';
+  if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+      (trial ? main || !env.GITHUB_REF?.startsWith('refs/heads/') || env.CI_CACHE_RECEIPT_KEY : !main))
+    throw new Error('Expected main publication or a receipt-free feature-branch catalog trial');
   const token = env['INPUT_CATALOG-TOKEN'];
   const store = github.createStore(await github.loadToolkit());
   let previousKey;
-  try { previousKey = await github.discoverPublicIndex({repository: env.GITHUB_REPOSITORY, branch: env.GITHUB_REF, token}); }
+  try { previousKey = await github.discoverPublicIndex({repository: env.GITHUB_REPOSITORY, branch: 'refs/heads/main', token}); }
   catch (error) { if (error.code !== 'CACHE_MISS') throw error; }
+  if (trial && !previousKey) throw new Error('A catalog trial requires a published main index');
   const previous = previousKey && await store.openReader({indexKey: previousKey});
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hosted-publisher-'));
   try {

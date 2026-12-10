@@ -3,6 +3,7 @@ run-name: Publish dependency cache · ${{ inputs.receipt || inputs.build || (inp
 on:
   workflow_dispatch:
     inputs:
+      trialCatalog: {type: boolean, default: false, description: Publish a packed copy of the main catalog in this feature branch for measurements}
       receipt: {type: string, description: Protected main receipt key or a batch with up to three additional UUIDs}
       build: {type: string, description: Completed native main worker build ID}
       sha: {type: string, description: Commit of the original native worker}
@@ -92,7 +93,10 @@ jobs:
         env: {GH_TOKEN: '${{ github.token }}'}
         run: gh workflow run dependency-cache-check.yml --repo "$GITHUB_REPOSITORY" --ref main -f record=true
   sync:
-    if: github.ref == 'refs/heads/main' && inputs.build == '' && !inputs.seed
+    if: >-
+      inputs.build == '' && !inputs.seed &&
+      ((github.ref == 'refs/heads/main' && !inputs.trialCatalog) ||
+      (github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.trialCatalog && inputs.receipt == ''))
     concurrency:
       group: migrations-main-dependency-cache-publish-queued
       queue: max
@@ -123,7 +127,7 @@ jobs:
       - name: Publish verified dependencies to Actions Cache
         uses: ./.github/actions/dependency-cache
         with: {mode: publish, catalog-token: '${{ github.token }}'}
-        env: {CI_CACHE_RECEIPT_KEY: '${{ inputs.receipt }}'}
+        env: {CI_CACHE_RECEIPT_KEY: '${{ inputs.receipt }}', CI_TRIAL_CATALOG: '${{ inputs.trialCatalog }}'}
   legacy-sync:
     needs: ingest
     concurrency:
