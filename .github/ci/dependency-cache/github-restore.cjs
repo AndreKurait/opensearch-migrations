@@ -124,13 +124,17 @@ async function cacheDownload(paths, key, restoreKeys) {
   }
 }
 
+function metadataErrorCode(error) {
+  // The toolkit RPC client wraps RateLimitError in a plain Error and drops its headers.
+  if (/^Failed to GetCacheEntryDownloadURL: Rate limited: Failed request: \(429\)/.test(error?.message)) return 'HTTP_429';
+  return error?.cause?.code || error?.code;
+}
+
 function safeFailure(host, phase, error) {
   const codes = [error?.cause?.code, error?.code, error?.name].filter(value => typeof value === 'string' && /^[a-z0-9_]{1,40}$/i.test(value));
   const reason = `Cache ${phase} at ${host} failed (${codes.join(',') || 'rejected'}).`;
   console.warn(reason);
-  // The pinned Linux toolkit throws RateLimitError without a code or Retry-After field.
-  const code = error?.constructor?.name === 'RateLimitError' ? 'HTTP_429' : error?.cause?.code || error?.code;
-  return Object.assign(new Error(reason), {code});
+  return Object.assign(new Error(reason), {code: metadataErrorCode(error)});
 }
 
 // Retain useful provider diagnostics without copying signed URLs, response bodies,
@@ -172,7 +176,7 @@ async function safeRestore(
       timing('failure');
       // Metadata is needed before the archive retry loop can help. Retry only
       // transient service/transport failures; credentials and misses stay terminal.
-      const code = error?.cause?.code || error?.code;
+      const code = metadataErrorCode(error);
       if (attempt === 5 || !/^(HTTP_(408|429|5\d\d)|ETIMEDOUT|ECONNRESET|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN)$/.test(code))
         throw error;
       await delay(1000 * 2 ** (attempt - 1));

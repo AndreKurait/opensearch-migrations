@@ -233,3 +233,17 @@ test('metadata authentication failures are terminal and transient failures have 
     assert.equal(attempts, limit);
   }
 });
+
+test('retries the untyped 429 returned by the GitHub toolkit RPC client', async () => {
+  let attempts = 0;
+  const delays = [];
+  await safeRestore(['member'], 'wanted', [], {
+    download: async () => {
+      if (++attempts === 1) throw new Error('Failed to GetCacheEntryDownloadURL: Rate limited: Failed request: (429) Too Many Requests');
+      return {ok: false};
+    },
+    delay: async ms => delays.push(ms),
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [1000]);
+});
