@@ -21,7 +21,8 @@ async function fixture(t) {
   await fs.writeFile(path.join(dir, member), 'ordinary public cache bytes');
   await fs.writeFile(path.join(dir, 'extra'), 'second regular file');
   async function archive(names, output) {
-    await run('tar', ['--posix', '-C', dir, '--use-compress-program=zstd -q', '-cf', output, ...names]);
+    const flags = process.platform === 'darwin' ? ['--no-mac-metadata', '--no-xattrs'] : [];
+    await run('tar', [...flags, '--posix', '-C', dir, '--use-compress-program=zstd -q', '-cf', output, ...names], {env: {...process.env, COPYFILE_DISABLE: '1'}});
   }
   const source = path.join(dir, 'fixture.tar.zst');
   await archive([member], source);

@@ -46,7 +46,7 @@ async function setup(options = {}) {
   return {adapter, send};
 }
 
-test('HEAD reads signed catalog metadata; concurrent ranges restore the verified content once', async () => {
+test('HEAD reads signed catalog metadata; concurrent ranges restore the verified content once', async (t) => {
   const bytes = Buffer.from('0123456789');
   const digest = sum(bytes);
   const key = blobKey(digest);
@@ -76,7 +76,8 @@ test('HEAD reads signed catalog metadata; concurrent ranges restore the verified
   assert.deepEqual(await Promise.all(responses.map((r) => r.text())), ['3456', '789']);
   assert.equal(restored, 1);
   assert.equal(adapter.metrics.queuedReads, 1);
-  assert.equal(adapter.metrics.bytesServed, 7);
+  // The client can receive both response bodies before the server finishes its pipelines.
+  await t.waitFor(() => adapter.metrics.bytesServed === 7, {timeout: 2000});
   assert.equal(adapter.metrics.verifiedBytes, 10);
   assert.equal((await send('GET', key, {headers: {range: 'bytes=10-'}})).status, 416);
 });
