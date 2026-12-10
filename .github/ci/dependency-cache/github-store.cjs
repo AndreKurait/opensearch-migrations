@@ -218,14 +218,14 @@ async function discoverPublicIndex({ repository, branch, token, request = fetch 
   return index.key;
 }
 
-async function inventoryBlobs(token, versionFor, list = require('./cache-metadata.cjs').listMainCaches) {
+async function inventoryBlobs(token, versionFor, list = require('./cache-metadata.cjs').listMainCaches, repository = process.env.GITHUB_REPOSITORY) {
   const branch = 'refs/heads/main';
   const prefix = `${PREFIX}blob-`;
   const found = new Set();
   let pages = 0;
   try {
     for (let page = 1; page <= 100; page++) {
-      const rows = await list({repository: process.env.GITHUB_REPOSITORY, prefix, branch, token, page});
+      const rows = await list({repository, prefix, branch, token, page});
       pages++;
       for (const row of rows) {
         if (row.ref !== branch || typeof row.key !== 'string' || !row.key.startsWith(prefix)) continue;
