@@ -114,9 +114,14 @@ jobs:
           CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && (inputs.record || inputs.trial != '') && '0' || '1' }}
         run: .github/ci/dependency-cache/native-checks.sh protocol-smoke
 
-      - name: Verify Gradle output through the isolated OpenArtifact service
+      - &native_storage_check
+        name: Verify native OpenArtifact storage across jobs
         if: github.event_name == 'workflow_dispatch'
-        run: node .github/ci/dependency-cache/openartifact/gradle-output.check.cjs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          CI_NATIVE_CHECK_PHASE: ${{ inputs.record && github.ref == 'refs/heads/main' && 'publish' || 'read' }}
+        with:
+          script: await require(process.env.GITHUB_WORKSPACE + '/.github/ci/dependency-cache/openartifact/gradle-output.check.cjs').verify()
 
   record:
     if: >-
@@ -153,6 +158,8 @@ jobs:
       - *install_tools
       - *dependency_broker
       - *protocol_smoke
+      - <<: *native_storage_check
+        if: inputs.record && github.ref == 'refs/heads/main'
       - name: Fetch the pinned Corretto JDK through the broker
         if: inputs.trial != ''
         id: corretto
