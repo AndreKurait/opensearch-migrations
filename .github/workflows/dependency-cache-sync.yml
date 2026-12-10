@@ -104,6 +104,7 @@ jobs:
     permissions: {actions: read, contents: read}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env: {CI_WAIT_FOR_CACHE_QUOTA: 'true'}
     steps:
       # BEGIN generated network guard
       - name: Restrict runner and container egress
@@ -129,7 +130,7 @@ jobs:
         with: {mode: publish, catalog-token: '${{ github.token }}'}
         env: {CI_CACHE_RECEIPT_KEY: '${{ inputs.receipt }}', CI_TRIAL_CATALOG: '${{ inputs.trialCatalog }}'}
       - name: Publish Gradle task inventory for fresh runners
-        if: github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         env: {INPUT_CATALOG_TOKEN: '${{ github.token }}'}
         run: node .github/ci/dependency-cache/gradle-build-cache.cjs

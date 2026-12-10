@@ -27,6 +27,18 @@ async function listMainCaches({
     return request(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
   }
   let result = await get(token);
+  // Trusted publishers can wait for their hourly quota instead of discarding a receipt.
+  if (process.env.CI_WAIT_FOR_CACHE_QUOTA === 'true' && token &&
+      [403, 429].includes(result.status) && result.headers.get('x-ratelimit-remaining') === '0') {
+    const reset = Number(result.headers.get('x-ratelimit-reset')) * 1000;
+    const wait = reset - Date.now() + 2000;
+    if (wait > 0 && wait <= 3_605_000) {
+      await result.body?.cancel();
+      console.warn(`GitHub cache inventory quota exhausted. Retrying in ${Math.ceil(wait / 1000)} seconds.`);
+      await require('node:timers/promises').setTimeout(wait);
+      result = await get(token);
+    }
+  }
   if (token && [401, 403, 404].includes(result.status)) {
     await result.body?.cancel();
     result = await get();
