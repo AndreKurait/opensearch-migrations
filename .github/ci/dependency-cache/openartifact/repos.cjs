@@ -45,4 +45,5 @@ repositories.push({
   public: true,
   member_repos: ['maven-central', 'maven-plugins'],
 });
+repositories.push({name: 'gradle-output', format: 'raw', repo_type: 'hosted', public: true, presign_downloads: false});
 module.exports = { repositories };

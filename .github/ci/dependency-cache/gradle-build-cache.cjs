@@ -61,6 +61,7 @@ async function openBuildCache({
   trusted = allowed(),
   toolkit,
   getInventory,
+  artifactTransport,
   workspace = process.cwd(),
 } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gradle-output-'));
@@ -94,6 +95,7 @@ async function openBuildCache({
       for await (const bytes of createReadStream(file)) hash.update(bytes);
       if (hash.digest('hex') !== digest)
         throw new Error('Restored Gradle output digest differs from protected main');
+      await artifactTransport?.putGradleOutput(key, {file, bytes: st.size, digest});
       kept = st.size;
       metrics.restoredBytes += kept;
       const item = { file, bytes: kept, digest };
@@ -118,6 +120,7 @@ async function openBuildCache({
     let kept = 0;
     try {
       const item = await streamFile(req, file, maxBytes);
+      await artifactTransport?.putGradleOutput(key, {file, ...item});
       const remote = prefix + key + '-' + item.digest;
       // Limit concurrent publishers' total traffic; ordinary reads of absent tasks do no archive lookups.
       const when = Math.max(nextWrite, Date.now());
@@ -173,6 +176,18 @@ async function openBuildCache({
       if (!item) {
         metrics.misses++;
         res.writeHead(404).end();
+        return true;
+      }
+      if (artifactTransport) {
+        const response = await artifactTransport.getGradleOutput(key, req.method);
+        if (response.status !== 200 || response.headers.get('x-checksum-sha256') !== item.digest) {
+          await response.body?.cancel();
+          throw new Error('OpenArtifact Gradle output verification failed');
+        }
+        res.writeHead(200, {'content-length': item.bytes, 'content-type': 'application/octet-stream'});
+        if (response.body) await pipeline(response.body, res);
+        else res.end();
+        metrics.hits++;
         return true;
       }
       metrics.hits++;

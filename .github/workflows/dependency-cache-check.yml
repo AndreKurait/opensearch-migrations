@@ -108,6 +108,10 @@ jobs:
           CI_DEPENDENCY_STRICT_READ: ${{ github.event_name == 'workflow_dispatch' && inputs.record && '0' || '1' }}
         run: .github/ci/dependency-cache/native-checks.sh protocol-smoke
 
+      - name: Verify Gradle output through the isolated OpenArtifact service
+        if: github.event_name == 'workflow_dispatch'
+        run: node .github/ci/dependency-cache/openartifact/gradle-output.check.cjs
+
   record:
     if: >-
       github.repository == 'AndreKurait/opensearch-migrations' && vars.DEPENDENCY_PROXY_ENABLED == 'true' &&

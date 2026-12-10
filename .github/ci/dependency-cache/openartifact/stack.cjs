@@ -3,6 +3,7 @@
 const { spawn } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
+const {createReadStream} = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -253,7 +254,7 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
     if (!/^127\.0\.0\.1:\d+$/.test(authority)) throw new Error('Unexpected OpenArtifact bind');
     const url = 'http://' + authority;
     await ready(async () => (await fetch(url + '/ready')).ok, 'OpenArtifact');
-    if (mode === 'record') {
+    async function login() {
       const json = { 'content-type': 'application/json' };
       const auth = await fetch(url + '/api/v1/auth/login', {
         method: 'POST',
@@ -264,10 +265,16 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
       const cookies = auth.headers.getSetCookie().map((c) => c.split(';', 1)[0]);
       const csrf = cookies.find((c) => c.startsWith('oa_csrf='))?.slice('oa_csrf='.length);
       if (!csrf) throw new Error('Missing bootstrap CSRF token');
+      return {cookie: cookies.join('; '), 'x-csrf-token': csrf};
+    }
+    let sessionHeaders;
+    if (mode === 'record') {
+      sessionHeaders = login();
+      const headers = {...await sessionHeaders, 'content-type': 'application/json'};
       for (const repo of repositories) {
         const response = await fetch(url + '/api/v1/repositories', {
           method: 'POST',
-          headers: { ...json, cookie: cookies.join('; '), 'x-csrf-token': csrf },
+          headers,
           body: JSON.stringify(repo),
         });
         if (!response.ok)
@@ -341,6 +348,20 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
         MAVEN_REPOSITORY_URL: url + '/repos/maven-all/',
         npm_config_registry: url + '/repos/npm/',
         PIP_INDEX_URL: url + '/repos/pypi/simple/',
+      },
+      async putGradleOutput(key, item) {
+        if (!/^[a-f0-9]{32,64}$/.test(key)) throw new Error('Invalid Gradle task key');
+        sessionHeaders ??= login();
+        const response = await fetch(`${url}/repos/raw/gradle-output/${key}`, {
+          method: 'PUT', headers: {...await sessionHeaders, 'content-type': 'application/octet-stream'},
+          body: createReadStream(item.file), duplex: 'half', redirect: 'error',
+        });
+        if (response.status !== 201 || (await response.json()).sha256 !== item.digest)
+          throw new Error(`OpenArtifact could not verify Gradle output (${response.status})`);
+      },
+      async getGradleOutput(key, method) {
+        if (!/^[a-f0-9]{32,64}$/.test(key) || !['HEAD', 'GET'].includes(method)) throw new Error('Invalid Gradle request');
+        return fetch(`${url}/repos/raw/gradle-output/${key}`, {method, redirect: 'error'});
       },
       snapshot: exportSnapshot,
       catalog,
