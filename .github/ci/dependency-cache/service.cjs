@@ -129,7 +129,7 @@ async function service(mode, dir) {
 const [mode, dir] = process.argv.slice(2);
 // Preserve Node's normal fatal exit. Only emit the error code and source basename/line,
 // because raw exception messages can contain signed artifact URLs or credentials.
-const diagnosticFiles = new Set(['client-routing.cjs', 'proxy.cjs', 'service.cjs', 'github-store.cjs', 'adapter.cjs',
+const diagnosticFiles = new Set(['client-routing.cjs', 'proxy.cjs', 'service.cjs', 'github-store.cjs', 'transport.cjs',
   'transport.cjs', 'gradle-build-cache.cjs', 'buildkit-cache.cjs', 'events', 'net', 'task_queues', 'readable',
   'writable', 'destroy', '_http_client', '_http_outgoing', '_http_server', 'undici', 'client-h1.js',
   'client.js', 'socket_list', 'http2', 'errors', 'abort_controller', 'webstreams', 'readable_stream']);
