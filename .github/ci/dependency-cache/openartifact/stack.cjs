@@ -72,8 +72,8 @@ function validateRows(snapshot) {
   return snapshot;
 }
 
-async function startStack({ imageIds, mode = 'record', storage = { type: 'filesystem' }, snapshot = [] } = {}) {
-  if (!['read', 'record'].includes(mode) || !['filesystem', 's3'].includes(storage.type))
+async function startStack({ imageIds, mode = 'record', storage = { type: 'filesystem' }, snapshot = [], gradleOutputs = [] } = {}) {
+  if (!['read', 'record'].includes(mode) || !['filesystem', 's3', 'github-actions'].includes(storage.type))
     throw new Error('Invalid OpenArtifact worker configuration');
   validateRows(snapshot);
   const bootstrap = imageIds || (process.env.CI_BOOTSTRAP_IMAGE_IDS && JSON.parse(process.env.CI_BOOTSTRAP_IMAGE_IDS));
@@ -161,6 +161,28 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
       OPENARTIFACT_RECOVERY_JOURNAL_ENABLED: 'false',
       STORAGE_PRESIGN_DOWNLOADS: 'false',
     };
+    const credentialMount = [];
+    if (storage.type === 'github-actions') {
+      const results = process.env.ACTIONS_RESULTS_URL;
+      const token = process.env.ACTIONS_RUNTIME_TOKEN;
+      const readers = process.env.DEPENDENCY_CACHE_READER_JOBS || '1';
+      if (!token || !/^[1-9][0-9]{0,2}$/.test(readers)) throw new Error('Invalid native cache job configuration');
+      if (storage.publish && !(process.env.GITHUB_REF === 'refs/heads/main' &&
+          ['push', 'schedule', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME)))
+        throw new Error('Only trusted main workers publish native cache blobs');
+      const relay = await require('./cache-egress.cjs').cacheEgress(gateway, results);
+      cleanup.push(() => relay.close());
+      const credentials = project + '-credentials';
+      await docker(['volume', 'create', credentials]);
+      cleanup.push(() => docker(['volume', 'rm', credentials]));
+      await docker(['run', '--rm', '-i', '--network=none', '--pull=never', '--entrypoint', 'sh',
+        '-v', `${credentials}:/credentials`, localImages.postgres, '-ec',
+        'umask 077; cat > /credentials/token; chown 10001:10001 /credentials/token'], token);
+      credentialMount.push('-v', `${credentials}:/credentials:ro`);
+      Object.assign(config, {ACTIONS_RESULTS_URL: results, ACTIONS_RUNTIME_TOKEN_FILE: '/credentials/token',
+        HTTPS_PROXY: relay.url, NO_PROXY: 'localhost,127.0.0.1,db',
+        STORAGE_OPTIONS: `publish=${Boolean(storage.publish)},publishMode=immediate,concurrentJobs=${readers},concurrentPublishers=1`});
+    }
     if (storage.type === 's3') {
       const endpoint = new URL(storage.url);
       if (
@@ -217,9 +239,12 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
       appEnv,
       '-v',
       `${volume}:/var/lib/artifacts`,
+      ...credentialMount,
       localImages.openartifact,
     ]);
     cleanup.push(() => docker(['rm', '-fv', app]));
+    if (storage.type === 'github-actions' && storage.publish)
+      cleanup.push(() => docker(['stop', '--time', '120', app]));
     let authority;
     if (mode === 'read') {
       // Docker omits published ports on --internal networks. A host loopback relay reaches this one IP without giving the web container a default route.
@@ -306,6 +331,30 @@ async function startStack({ imageIds, mode = 'record', storage = { type: 'filesy
           ${mode === 'read' ? "now()+interval '30 days'" : 'to_timestamp(e.accessed/1000.0) + make_interval(secs => CASE WHEN e.status=404 THEN r.negative_cache_ttl_seconds ELSE r.cache_ttl_seconds END)'}
         FROM jsonb_to_recordset(convert_from(decode('${encoded}','base64'),'UTF8')::jsonb)
           AS e(repo text,key text,digest text,type text,size bigint,status int,accessed bigint) JOIN repositories r ON r.name=e.repo;`);
+    }
+    if (gradleOutputs.length) {
+      const keys = new Set();
+      for (const {key, digest, bytes} of gradleOutputs) {
+        if (!/^[a-f0-9]{32,64}$/.test(key) || !/^[a-f0-9]{64}$/.test(digest) ||
+            !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 128 * 1024 ** 2 || keys.has(key))
+          throw new Error('Invalid Gradle output catalog');
+        keys.add(key);
+      }
+      const encoded = Buffer.from(JSON.stringify(gradleOutputs)).toString('base64');
+      await psql(`BEGIN;
+        CREATE TEMP TABLE task_outputs AS SELECT e.*,r.id AS repo FROM repositories r
+          CROSS JOIN jsonb_to_recordset(convert_from(decode('${encoded}','base64'),'UTF8')::jsonb)
+          AS e(key text,digest text,bytes bigint) WHERE r.name='gradle-output';
+        INSERT INTO blobs(sha256,size_bytes,blob_key) SELECT DISTINCT digest,bytes,digest FROM task_outputs
+          ON CONFLICT (sha256) DO NOTHING;
+        INSERT INTO packages(repository_id,format,name,name_key) SELECT repo,'raw',key,key FROM task_outputs;
+        INSERT INTO package_versions(package_id,repository_id,version,version_key)
+          SELECT p.id,t.repo,'','' FROM task_outputs t JOIN packages p ON p.repository_id=t.repo AND p.name_key=t.key;
+        INSERT INTO package_files(version_id,repository_id,path,filename,blob_id,size_bytes,unit_key,attrs)
+          SELECT v.id,t.repo,t.key,t.key,b.id,t.bytes,t.key,'{"content_type":"application/octet-stream"}'::jsonb
+          FROM task_outputs t JOIN packages p ON p.repository_id=t.repo AND p.name_key=t.key
+          JOIN package_versions v ON v.package_id=p.id JOIN blobs b ON b.sha256=t.digest;
+        COMMIT;`);
     }
     async function exportSnapshot() {
       const data = await psql(`SELECT COALESCE(json_agg(a ORDER BY a.repo,a.key),'[]') FROM (

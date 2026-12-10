@@ -7,6 +7,20 @@ const {fetchPublic, isPackageIndex} = require('./proxy.cjs');
 const {isFreshEntry} = require('./receipts.cjs');
 const {githubReceipt, receiptKeys} = require('./cli.cjs');
 
+function warnUnavailable(key, status) {
+  const label = key.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning::Dependency sync deferred ${label} because the origin returned HTTP ${status}.`);
+}
+
+async function fetchForSync(key, file, fetch = fetchPublic) {
+  try { return await fetch(key, file); }
+  catch (error) {
+    if (error.status !== 429 && !(error.status >= 500 && error.status <= 599)) throw error;
+    warnUnavailable(key, error.status);
+    return undefined;
+  }
+}
+
 async function publish() {
   const env = process.env;
   const trial = env.CI_TRIAL_CATALOG === 'true';
@@ -35,7 +49,11 @@ async function publish() {
           entries.set(key, {...known, accessed});
           continue;
         }
-        const data = await fetchPublic(key, source);
+        const data = await fetchForSync(key, source);
+        if (data === undefined || (!data && (digest || known?.digest))) {
+          if (data !== undefined) warnUnavailable(key, 404);
+          continue;
+        }
         const mutable = isPackageIndex(key) || /^\/v2\/.+\/manifests\/(?!sha256:)/.test(key);
         if ((digest && digest !== data?.digest && !(data && mutable)) || (observation.missing && data))
           throw new Error(`Origin disagrees with the receipt for ${key}`);
@@ -46,18 +64,30 @@ async function publish() {
       }
     }
     const generation = env.GITHUB_RUN_ID.padStart(20, '0') + env.GITHUB_RUN_ATTEMPT.padStart(4, '0') + Date.now();
+    let deferredRepair = false;
     const result = await store.publish({entries: [...entries.values()], inventory, generation, smallMavenPacks: true,
       async materialize(entry, file) {
         // New packs reuse the already verified individual objects. The store
         // verifies the bytes again before putting them into the archive.
         if (await store.restoreObject(entry, file)) return;
-        const data = await fetchPublic(entry.key, file);
+        const data = await fetchForSync(entry.key, file);
+        if (!data) {
+          if (data !== undefined) warnUnavailable(entry.key, 404);
+          throw Object.assign(new Error('Deferred missing dependency repair'), {deferredOrigin: true});
+        }
         if (data?.digest !== entry.digest) throw new Error(`Cannot restore evicted object for ${entry.key}`);
-      }});
+      }}).catch(error => {
+      if (!error.deferredOrigin) throw error;
+      deferredRepair = true;
+    });
+    if (deferredRepair) {
+      console.log('Catalog publication deferred. The previous generation remains available.');
+      return;
+    }
     console.log(`Published ${result.entries} paths and ${result.blobs} cache blobs (individual objects and Maven packs) on GitHub Actions.`);
   } finally {
     await previous?.close();
     await fs.rm(dir, {recursive: true, force: true});
   }
 }
-module.exports = {publish};
+module.exports = {publish, fetchForSync};

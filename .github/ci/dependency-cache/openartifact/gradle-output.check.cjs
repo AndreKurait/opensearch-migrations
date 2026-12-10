@@ -5,7 +5,6 @@ const {mkdtemp, writeFile, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
 const images = require('./images.json');
-const {startAdapter} = require('./adapter.cjs');
 const {startStack} = require('./stack.cjs');
 
 async function verify() {
@@ -14,13 +13,15 @@ async function verify() {
   const body = Buffer.from('Gradle output transport check');
   const digest = createHash('sha256').update(body).digest('hex');
   const key = digest.slice(0, 32);
-  let adapter, stack;
+  const publish = process.env.CI_NATIVE_CHECK_PHASE === 'publish';
+  let stack;
   try {
     await writeFile(file, body);
-    adapter = await startAdapter({entries: [], resolve() { throw new Error('unexpected catalog lookup'); }});
     const imageIds = Object.fromEntries(Object.entries(images).map(([name, image]) => [name, image[process.env.RUNNER_ARCH]]));
-    stack = await startStack({imageIds, mode: 'read', storage: {type: 's3', ...adapter}});
-    await stack.putGradleOutput(key, {file, digest});
+    // A fresh reader imports only the package path and digest. Its volume starts empty.
+    const gradleOutputs = publish ? [] : [{key, digest, bytes: body.length}];
+    stack = await startStack({imageIds, mode: 'read', storage: {type: 'github-actions', publish}, gradleOutputs});
+    if (publish) await stack.putGradleOutput(key, {file, digest});
     const response = await stack.getGradleOutput(key, 'GET');
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-checksum-sha256'), digest);
@@ -28,8 +29,8 @@ async function verify() {
     console.log('OpenArtifact served verified Gradle output on the isolated runner.');
   } finally {
     try { await stack?.close(); } finally {
-      try { await adapter?.close(); } finally { await rm(dir, {recursive: true, force: true}); }
+      await rm(dir, {recursive: true, force: true});
     }
   }
 }
-verify().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = {verify};

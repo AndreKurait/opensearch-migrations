@@ -3,7 +3,6 @@
 const http = require('node:http');
 const { pipeline } = require('node:stream/promises');
 const { startStack, validateRows } = require('./stack.cjs');
-const { startAdapter } = require('./adapter.cjs');
 const { validateKey } = require('../proxy.cjs');
 const { repositories } = require('./repos.cjs');
 const {startTiming} = require('../restore-timing.cjs');
@@ -56,21 +55,16 @@ function readModel(entries) {
 }
 
 async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowed = false, reportMiss = () => {} }) {
-  let stack, adapter, starting, closing;
+  let stack, starting, closing;
+  const hydrated = new Set();
   const observed = new Map();
   const published = new Map((reader?.entries || []).map((e) => [e.key, e]));
   async function start() {
     const imageIds = await require('./bootstrap.cjs').serviceImages(imageMode);
     if (reader?.entries || coldAllowed) {
       const plan = readModel(reader?.entries || []);
-      adapter = await startAdapter({ entries: plan.blobs, resolve: (key) => reader.resolve(key) });
-      try {
-        stack = await startStack({ imageIds, mode, storage: { type: 's3', ...adapter }, snapshot: plan.snapshot });
-      } catch (error) {
-        await adapter.close();
-        adapter = undefined;
-        throw error;
-      }
+      stack = await startStack({imageIds, mode, snapshot: plan.snapshot,
+        storage: {type: 'github-actions', publish: imageMode === 'record'}});
     } else if (mode === 'record') stack = await startStack({ imageIds, mode: 'record' });
     else throw new Error('An immutable published catalog is required for OpenArtifact playback');
   }
@@ -105,11 +99,11 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
         if (coldAllowed && ['ECONNRESET', 'ECONNREFUSED', 'UND_ERR_SOCKET'].includes(error.code)) return false;
         throw error;
       }
-      if (mode === 'read' && response.statusCode >= 500) {
+      // Older catalog entries and evicted native blobs are still readable through
+      // the digest-verified resolver. Strict jobs keep its offline-only policy.
+      if (mode === 'read' && lookup?.digest && (response.statusCode === 404 || response.statusCode >= 500)) {
         response.destroy();
-        if (coldAllowed) return false;
-        reportMiss(key);
-        throw Object.assign(new Error('Published storage object unavailable'), { code: 'CACHE_MISS' });
+        return false;
       }
       if (mode === 'record' && ((response.statusCode >= 200 && response.statusCode < 300) || [304, 404].includes(response.statusCode)))
         observed.set(key, Date.now());
@@ -135,6 +129,13 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
       res.writeHead(response.statusCode, output);
       await pipeline(response, res);
       return true;
+    },
+    async hydrateDependency(key, item) {
+      if (!item || !nativePath(key) || hydrated.has(item.digest)) return;
+      starting ??= start();
+      await starting;
+      await stack.putGradleOutput(item.digest, {file: item.path, digest: item.digest});
+      hydrated.add(item.digest);
     },
     async putGradleOutput(key, item) {
       starting ??= start();
@@ -162,14 +163,9 @@ async function openPackageTransport({ mode, reader, imageMode = mode, coldAllowe
     close() {
       // Both serve's ordered teardown and the service's fallback cleanup own this handle.
       return closing ??= (async () => {
-        try {
-          await stack?.close();
-        } finally {
-          await adapter?.close();
-        }
+        await stack?.close();
       })();
     },
-    get metrics() { return adapter?.metrics; },
   };
 }
 

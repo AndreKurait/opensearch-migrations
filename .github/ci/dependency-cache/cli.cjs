@@ -48,7 +48,7 @@ async function serve(store, mode, body, packageTransport) {
   try {
     if (process.env.GITHUB_ACTIONS === 'true' && process.env.CI_GRADLE_REMOTE_CACHE === 'true') {
       buildCache = await require('./gradle-build-cache.cjs').openBuildCache({
-        mode, artifactTransport: packageTransport, toolkit: await require('./github-store.cjs').loadToolkit(),
+        mode, preloadInventory: true, artifactTransport: packageTransport, toolkit: await require('./github-store.cjs').loadToolkit(),
       });
     }
     if (process.env.CODEBUILD_BUILD_ID && process.env.CI_RECOVERY_BUCKET && process.env.CI_SUITE) {
@@ -61,7 +61,11 @@ async function serve(store, mode, body, packageTransport) {
     }
     const catalog = store.metadataCatalog || (mode === 'read' && store.entries
       ? require('./github-store.cjs').manifestLookup(store.entries) : undefined);
-    proxy = await startProxy({resolve: key => store.resolve(key), catalog, observeMetadata: store.observeMetadata,
+    proxy = await startProxy({resolve: async key => {
+      const item = await store.resolve(key);
+      await packageTransport?.hydrateDependency?.(key, item);
+      return item;
+    }, catalog, observeMetadata: store.observeMetadata,
       packageTransport: packageTransport?.handle, buildCache, buildkitCache});
     clients = await setupClients({url: proxy.url, mode});
     if (buildCache) {
