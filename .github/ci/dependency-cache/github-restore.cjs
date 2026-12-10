@@ -128,7 +128,9 @@ function safeFailure(host, phase, error) {
   const codes = [error?.cause?.code, error?.code, error?.name].filter(value => typeof value === 'string' && /^[a-z0-9_]{1,40}$/i.test(value));
   const reason = `Cache ${phase} at ${host} failed (${codes.join(',') || 'rejected'}).`;
   console.warn(reason);
-  return Object.assign(new Error(reason), {code: error?.cause?.code || error?.code});
+  // The pinned Linux toolkit throws RateLimitError without a code or Retry-After field.
+  const code = error?.constructor?.name === 'RateLimitError' ? 'HTTP_429' : error?.cause?.code || error?.code;
+  return Object.assign(new Error(reason), {code});
 }
 
 // Retain useful provider diagnostics without copying signed URLs, response bodies,
