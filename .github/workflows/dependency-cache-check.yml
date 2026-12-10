@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       trial: {type: string, default: "", description: Numeric namespace for a cross-run Gradle cache trial on a feature branch}
+      fastLookups: {type: boolean, default: false, description: Pace trial cache reads at 100 milliseconds per lookup}
       trialCatalog: {type: boolean, default: false, description: Read the packed catalog previously published in this trial branch}
       phase: {type: choice, default: cold, options: [cold, warm, changed], description: Gradle trial phase}
       record: {type: boolean, default: false, description: Record real main-worker accesses and trigger publication}
@@ -123,6 +124,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && ((github.ref == 'refs/heads/main' && inputs.record) ||
       (github.ref != 'refs/heads/main' && inputs.trial != ''))
     env:
+      DEPENDENCY_CACHE_READER_JOBS: ${{ inputs.trial != '' && inputs.fastLookups && '2' || '48' }}
       CI_DEPENDENCY_BASE_BRANCH: ${{ inputs.trial != '' && inputs.trialCatalog && github.ref_name || 'main' }}
       CI_GRADLE_CACHE_TRIAL: ${{ inputs.trial }}
       CI_GRADLE_CACHE_TRIAL_PHASE: ${{ inputs.phase }}
