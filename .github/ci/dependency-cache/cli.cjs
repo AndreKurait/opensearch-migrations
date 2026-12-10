@@ -61,7 +61,11 @@ async function serve(store, mode, body, packageTransport) {
     }
     const catalog = store.metadataCatalog || (mode === 'read' && store.entries
       ? require('./github-store.cjs').manifestLookup(store.entries) : undefined);
-    proxy = await startProxy({resolve: key => store.resolve(key), catalog, observeMetadata: store.observeMetadata,
+    proxy = await startProxy({resolve: async key => {
+      const item = await store.resolve(key);
+      await packageTransport?.hydrateDependency?.(key, item);
+      return item;
+    }, catalog, observeMetadata: store.observeMetadata,
       packageTransport: packageTransport?.handle, buildCache, buildkitCache});
     clients = await setupClients({url: proxy.url, mode});
     if (buildCache) {
