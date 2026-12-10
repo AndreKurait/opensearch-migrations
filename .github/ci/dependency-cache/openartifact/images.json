@@ -1,8 +1,8 @@
 {
   "openartifact": {
-    "pin": "ghcr.io/openartifact/openartifact:0.25.0@sha256:f2ca2bf2d0bf83f2d7c2ba272f8fa9c17ec87de9c9fdab54c2878c7251cd0b48",
-    "X64": "sha256:a429d9bd28d261102327a80364aef3471454f60e5a7d6f417292c88e13ea4042",
-    "ARM64": "sha256:508406bb65d11e39e7df54839a01a2dc116d3dc4aa7697e76b7cbfcac3cb6e5e"
+    "pin": "ghcr.io/openartifact/openartifact:0.28.0@sha256:5b9fce922c13d504748f774dad4bcbf327e3be4413cbe725f9faa9d4933163b0",
+    "X64": "sha256:7abffdacf11e9d03f12497f296dda4ae4be2bd4d1c3bd3320a9e6c9b827cc83b",
+    "ARM64": "sha256:080080252fdb82c1519c94737c1861167d4f82607c43643d25692a63f9f1127b"
   },
   "postgres": {
     "pin": "mirror.gcr.io/library/postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5",
