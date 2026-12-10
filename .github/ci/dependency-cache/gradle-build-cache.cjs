@@ -53,6 +53,43 @@ async function inventory(repo, token, request = fetch, {prefix, branch} = mainSc
   return keys;
 }
 
+const indexPrefix = 'migrations-gradle-catalog-v1-';
+const indexMember = '.migrations-public-dependency-cache-v1/gradle-index.json';
+const indexDigest = data => createHash('sha256').update(data).digest('hex');
+
+async function publishInventory() {
+  if (!allowed()) throw new Error('Gradle inventory publication requires main');
+  const keys = await inventory(process.env.GITHUB_REPOSITORY, process.env.INPUT_CATALOG_TOKEN);
+  const data = JSON.stringify([...keys]);
+  await fs.mkdir(path.dirname(indexMember), {recursive: true});
+  await fs.writeFile(indexMember, data);
+  try {
+    const toolkit = await require('./github-store.cjs').loadToolkit();
+    const id = await toolkit.saveCache([indexMember], indexPrefix + indexDigest(data));
+    console.log(`Gradle inventory contains ${keys.size} entries (cache ID ${id})`);
+  } finally { await fs.rm(indexMember, {force: true}); }
+}
+
+async function readInventory(toolkit, scope) {
+  const repo = process.env.GITHUB_REPOSITORY;
+  const token = process.env.INPUT_CATALOG_TOKEN;
+  if (scope === mainScope) {
+    const rows = await require('./cache-metadata.cjs').listMainCaches({repository: repo, prefix: indexPrefix, token});
+    const key = rows.find(row => /^[a-f0-9]{64}$/.test(row.key.slice(indexPrefix.length)) && row.key.startsWith(indexPrefix))?.key;
+    if (key) {
+      const file = path.join(os.tmpdir(), randomUUID());
+      try {
+        if (await toolkit.restoreCache([indexMember], key, [], {destination: file}) === key) {
+          const data = await fs.readFile(file);
+          if (indexPrefix + indexDigest(data) !== key) throw new Error('Gradle inventory digest mismatch');
+          return new Map(JSON.parse(data));
+        }
+      } finally { await fs.rm(file, {force: true}); }
+    }
+  }
+  return inventory(repo, token, fetch, scope);
+}
+
 async function streamFile(stream, file, limit) {
   const hash = createHash('sha256');
   let bytes = 0;
@@ -90,7 +127,7 @@ async function openBuildCache({
   const catalog = () =>
     (keys ||= getInventory
       ? getInventory()
-      : inventory(process.env.GITHUB_REPOSITORY, process.env.INPUT_CATALOG_TOKEN, fetch, scope));
+      : readInventory(toolkit, scope));
   // Discovery pages through repository metadata. Finish it before Gradle starts
   // its HTTP read timeout on the first task output request.
   if (preloadInventory || artifactTransport?.setGradleOutputs) {
@@ -249,3 +286,5 @@ async function openBuildCache({
   };
 }
 module.exports = { openBuildCache, inventory };
+
+if (require.main === module) publishInventory().catch(error => { console.error(error.message); process.exitCode = 1; });
