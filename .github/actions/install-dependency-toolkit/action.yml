@@ -70,3 +70,35 @@ runs:
       with:
         path: ${{ runner.temp }}/dependency-toolkit-npm/_cacache
         key: ${{ steps.toolkit-cache.outputs.cache-primary-key }}
+
+    - name: Find verified service images from the main protocol workflow
+      id: image-artifact
+      if: env.CI_DEPENDENCY_STRICT_READ == '1'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        IMAGE_NAME: service-images-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/openartifact/images.json') }}
+      with:
+        script: |
+          const repo = context.repo;
+          const {data} = await github.rest.actions.listArtifactsForRepo({...repo, name: process.env.IMAGE_NAME, per_page: 100});
+          for (const artifact of data.artifacts) {
+            if (artifact.expired || artifact.workflow_run?.head_branch !== 'main') continue;
+            const {data: run} = await github.rest.actions.getWorkflowRun({...repo, run_id: artifact.workflow_run.id});
+            if (run.event === 'workflow_dispatch' && run.head_branch === 'main' &&
+                run.head_repository?.full_name === `${repo.owner}/${repo.repo}` &&
+                run.path === '.github/workflows/dependency-cache-check.yml') {
+              core.setOutput('id', artifact.id);
+              core.setOutput('run', run.id);
+              break;
+            }
+          }
+
+    - name: Restore service images from the main workflow artifact
+      if: steps.image-artifact.outputs.id != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.image-artifact.outputs.run }}
+        artifact-ids: ${{ steps.image-artifact.outputs.id }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/dependency-service-artifact

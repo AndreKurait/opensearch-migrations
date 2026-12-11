@@ -18,6 +18,17 @@ async function serviceImages(mode) {
   const archive = path.join(dir, 'images.tar');
   const ids = Object.fromEntries(Object.entries(images).map(([name, pin]) => [name, pin[process.env.RUNNER_ARCH]]));
   if (!Object.values(ids).every(id => /^sha256:[0-9a-f]{64}$/.test(id))) throw new Error('Unsupported service image architecture');
+  if (process.env.CI_DEPENDENCY_STRICT_READ === '1') {
+    const fallback = path.join(process.env.RUNNER_TEMP, 'dependency-service-artifact', 'images.tar');
+    if (await fs.stat(fallback).then(stat => stat.isFile(), error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    })) {
+      await exec('docker', ['load', '--input', fallback]);
+      for (const id of Object.values(ids)) await exec('docker', ['image', 'inspect', id]);
+      return ids;
+    }
+  }
   const cache = await import('@actions/cache');
   let restored = await cache.restoreCache([dir], key);
   // The toolkit returns undefined for throttled restores as well as absent entries.
