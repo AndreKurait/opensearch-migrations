@@ -277,3 +277,17 @@ test('normal readers reuse pinned benchmark fixtures after the mutable metadata 
     assert.equal(isFreshEntry({key, missing: true, verifiedAt: 0}, 86_400_000), false);
   }
 });
+
+test('serve verified mutable metadata during a registry outage while surfacing integrity failures', async () => {
+  const {openReadStore} = require('./openartifact/cold.cjs');
+  const entry = {key: '/pypi/simple/filelock/', digest: 'a'.repeat(64), verifiedAt: Date.now() - 12 * 3600_000};
+  for (const status of [404, 429, 503, 403]) {
+    const store = await openReadStore({openReader: async () => ({entries: [entry], resolve: async () => entry}),
+      cold: {resolve: async () => {
+        if (status === 404) return null;
+        throw Object.assign(new Error('refresh refused'), {status});
+      }}});
+    if (status === 403) await assert.rejects(store.resolve(entry.key), /refresh refused/);
+    else assert.equal(await store.resolve(entry.key), entry);
+  }
+});
