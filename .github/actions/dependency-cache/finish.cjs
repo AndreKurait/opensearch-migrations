@@ -17,12 +17,15 @@ async function finish(artifactClient) {
     try {
       let alive = true;
       try { process.kill(pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; alive = false; }
-      for (let i = 0; ; ++i) {
+      // Cache publication can span several GitHub quota reset windows.
+      const deadline = Date.now() + 10 * 60_000;
+      for (;;) {
         const failed = await fs.readFile(path.join(dir, 'failed'), 'utf8').catch(() => null);
         if (failed) throw new Error(failed);
         if (await fs.access(path.join(dir, 'done')).then(() => true, () => false)) break;
         if (!alive) throw new Error('Dependency broker exited before it finalized its observations');
-        if (i > 300) throw new Error('Timed out while finalizing dependency observations');
+        if (Date.now() >= deadline) throw new Error('Timed out while finalizing dependency observations');
+        try { process.kill(pid, 0); } catch (error) { if (error.code !== 'ESRCH') throw error; alive = false; }
         await delay(200);
       }
     } catch (error) {
