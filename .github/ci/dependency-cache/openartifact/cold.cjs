@@ -22,7 +22,19 @@ async function openReadStore({ openReader, cold, reportMiss }) {
     metrics: reader?.metrics,
     async resolve(key) {
       const expected = known.get(key);
-      if (cold && expected && !isFreshEntry(expected)) return cold.resolve(key);
+      if (cold && expected && !isFreshEntry(expected)) {
+        let status = 404;
+        try {
+          const refreshed = await cold.resolve(key);
+          if (refreshed || !expected.digest) return refreshed;
+        } catch (error) {
+          status = error.status;
+          if (!expected.digest || (status !== 429 && !(status >= 500 && status <= 599))) throw error;
+        }
+        const verified = await reader.resolve(key);
+        console.warn(`Dependency refresh returned HTTP ${status}. Serving the last verified copy of ${key}.`);
+        return verified;
+      }
       if (reader) {
         try {
           return await reader.resolve(key);
