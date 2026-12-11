@@ -19,7 +19,14 @@ async function serviceImages(mode) {
   const ids = Object.fromEntries(Object.entries(images).map(([name, pin]) => [name, pin[process.env.RUNNER_ARCH]]));
   if (!Object.values(ids).every(id => /^sha256:[0-9a-f]{64}$/.test(id))) throw new Error('Unsupported service image architecture');
   const cache = await import('@actions/cache');
-  if (await cache.restoreCache([dir], key)) {
+  let restored = await cache.restoreCache([dir], key);
+  // The toolkit returns undefined for throttled restores as well as absent entries.
+  // Strict playback can only obtain these pinned images from the Actions cache.
+  for (let attempt = 1; !restored && process.env.CI_DEPENDENCY_STRICT_READ === '1' && attempt < 5; attempt++) {
+    await require('node:timers/promises').setTimeout(60_000 + Math.floor(Math.random() * 15_000));
+    restored = await cache.restoreCache([dir], key);
+  }
+  if (restored) {
     await exec('docker', ['load', '--input', archive]);
   } else {
     if (process.env.CI_DEPENDENCY_STRICT_READ === '1') throw Object.assign(new Error(`Missing service image cache ${key}`), {code: 'SERVICE_IMAGE_CACHE_MISS'});
