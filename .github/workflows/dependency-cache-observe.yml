@@ -12,7 +12,7 @@ on:
         default: '1'
         type: string
   workflow_run:
-    workflows: [CI, Local Integ Tests, Dependency cache protocol check, Generate workflow schema standalone, CodeQL cache verification]
+    workflows: [CI, Local Integ Tests, Dependency cache protocol check, Generate workflow schema standalone, CodeQL cache verification, Verify Gradle cache on full stripe 20]
     types: [in_progress, completed]
 permissions: {}
 concurrency:

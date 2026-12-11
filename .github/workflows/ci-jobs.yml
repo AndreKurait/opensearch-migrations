@@ -2,6 +2,10 @@ name: CI checks
 on:
   workflow_call:
     inputs:
+      verify-s3-stripe:
+        description: Exercise only the full Gradle stripe containing the s3Common verification test
+        type: boolean
+        default: false
       cache-only:
         type: boolean
         default: false
@@ -21,7 +25,7 @@ env:
 
 jobs:
   gradle-extended-check:
-    if: &run_ci github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch'
+    if: &run_ci ${{ !inputs.verify-s3-stripe && (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch') }}
     permissions: {contents: read, actions: read}
     runs-on: ${{ vars.DEPENDENCY_PROXY_ENABLED == 'true' && 'ubuntu-24.04' || 'ubuntu-22.04' }}
     strategy:
@@ -517,7 +521,7 @@ jobs:
       # Each fresh runner restores many objects against the same repository cache quota.
       max-parallel: ${{ (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') && 3 || 30 }}
       matrix:
-        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+        index: ${{ fromJSON(inputs.verify-s3-stripe && '[20]' || '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]') }}
     env:
       CI_GRADLE_STRIPE: ${{ matrix.index }}
       # The secrets context is unavailable in a step `if`, so gate on this instead.
@@ -896,7 +900,7 @@ jobs:
 
   codeql-java-cached:
     if: >-
-      (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') &&
+      !inputs.verify-s3-stripe && (inputs.cache-only || vars.DEPENDENCY_PROXY_ENABLED == 'true') &&
       (github.repository != 'AndreKurait/opensearch-migrations' || vars.AWS_CI_DEVELOPMENT_PAUSE != 'true' || github.event_name == 'workflow_dispatch')
     name: CodeQL (java-kotlin)
     permissions: {contents: read, actions: read, security-events: write, packages: read}
