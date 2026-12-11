@@ -1,4 +1,5 @@
 'use strict';
+const {unavailableOrigin} = require('../origin-errors.cjs');
 
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
@@ -23,16 +24,16 @@ async function openReadStore({ openReader, cold, reportMiss }) {
     async resolve(key) {
       const expected = known.get(key);
       if (cold && expected && !isFreshEntry(expected)) {
-        let status = 404;
+        let reason = 'HTTP 404';
         try {
           const refreshed = await cold.resolve(key);
           if (refreshed || !expected.digest) return refreshed;
         } catch (error) {
-          status = error.status;
-          if (!expected.digest || (status !== 429 && !(status >= 500 && status <= 599))) throw error;
+          reason = unavailableOrigin(error);
+          if (!expected.digest || !reason) throw error;
         }
         const verified = await reader.resolve(key);
-        console.warn(`Dependency refresh returned HTTP ${status}. Serving the last verified copy of ${key}.`);
+        console.warn(`Dependency refresh returned ${reason}. Serving the last verified copy of ${key}.`);
         return verified;
       }
       if (reader) {

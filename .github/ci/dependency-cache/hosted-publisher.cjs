@@ -1,4 +1,5 @@
 'use strict';
+const {unavailableOrigin} = require('./origin-errors.cjs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -15,13 +16,9 @@ function warnUnavailable(key, status) {
 async function fetchForSync(key, file, fetch = fetchPublic) {
   try { return await fetch(key, file); }
   catch (error) {
-    const cause = error.cause?.code || error.code;
-    const networkErrors = ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND',
-      'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
-      'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET'];
-    if (error.status === 429 || (error.status >= 500 && error.status <= 599)) warnUnavailable(key, `HTTP ${error.status}`);
-    else if (networkErrors.includes(cause) || error.name === 'TimeoutError') warnUnavailable(key, cause || 'timeout');
-    else throw error;
+    const reason = unavailableOrigin(error);
+    if (!reason) throw error;
+    warnUnavailable(key, reason);
     return undefined;
   }
 }
