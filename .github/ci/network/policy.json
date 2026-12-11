@@ -740,6 +740,12 @@
     },
     "dependency-cache-sync.yml/legacy-sync": {
       "delegates": "./.github/workflows/dependency-cache-publish.yml"
+    },
+    "verify-gradle-cache-stripe.yml/warm": {
+      "delegates": "./.github/workflows/ci-jobs.yml"
+    },
+    "verify-gradle-cache-stripe.yml/replay": {
+      "delegates": "./.github/workflows/ci-jobs.yml"
     }
   },
   "version": "v2.22.4"
