@@ -83,7 +83,7 @@ async function internals() {
   // v6.3.0 exposes save/restore but no safe download-only API. Use its version calculation and authenticated v2 metadata client, pinned by package-lock.
   const lib = path.join(__dirname, 'node_modules', '@actions', 'cache');
   toolkitInternals ||= Promise.all(
-    ['cacheUtils.js', 'shared/cacheTwirpClient.js', 'config.js', '../generated/results/api/v1/cache.twirp-client.js'].map(
+    ['cacheUtils.js', 'config.js', '../generated/results/api/v1/cache.twirp-client.js'].map(
       (file) => import(pathToFileURL(path.join(lib, 'lib/internal', file)).href),
     ),
   );
@@ -98,26 +98,31 @@ async function cacheVersionCalculator() {
 }
 
 async function cacheDownload(paths, key, restoreKeys) {
-  const [utils, twirp, config, generated] = await internals();
+  const [utils, config, generated] = await internals();
   if (!config.isCacheReadable(config.getCacheMode())) return {ok: false};
   if (config.getCacheServiceVersion() !== 'v2') throw new Error('GitHub dependency caches require cache service v2');
   const version = (await cacheVersionCalculator())(paths);
   const serviceURL = new URL(config.getCacheServiceURL());
   try {
-    let client = twirp.internalCacheTwirpClient();
-    if (onHostedMac()) {
-      client = new generated.CacheServiceClientJSON({
-        async request(service, method, contentType, data) {
-          const endpoint = new URL(`/twirp/${service}/${method}`, serviceURL);
-          const response = await requestGitHub(endpoint, 'metadata', {
-            method: 'POST', headers: {'Content-Type': contentType, Authorization: `Bearer ${utils.getRuntimeToken()}`},
-            body: JSON.stringify(data), signal: AbortSignal.timeout(45_000),
-          });
-          if (!response.ok) throw Object.assign(new Error('Cache metadata HTTP error'), {code:`HTTP_${response.status}`});
-          return response.json();
-        },
-      });
-    }
+    if (serviceURL.protocol !== 'https:' || serviceURL.username || serviceURL.password || serviceURL.port ||
+        !/\.(actions\.githubusercontent\.com|githubapp\.com)$/.test(serviceURL.hostname))
+      throw new Error('Unexpected GitHub cache service endpoint');
+    const client = new generated.CacheServiceClientJSON({
+      async request(service, method, contentType, data) {
+        const endpoint = new URL(`/twirp/${service}/${method}`, serviceURL);
+        const options = {method: 'POST', redirect: 'error',
+          headers: {'Content-Type': contentType, Authorization: `Bearer ${utils.getRuntimeToken()}`},
+          body: JSON.stringify(data), signal: AbortSignal.timeout(45_000)};
+        const response = onHostedMac() ? await requestGitHub(endpoint, 'metadata', options) : await fetch(endpoint, options);
+        if (!response.ok) {
+          const seconds = response.headers.get('retry-after');
+          await response.body?.cancel();
+          throw Object.assign(new Error('Cache metadata HTTP error'), {code: `HTTP_${response.status}`,
+            retryAfterMs: /^\d{1,3}$/.test(seconds) ? Number(seconds) * 1000 : undefined});
+        }
+        return response.json();
+      },
+    });
     return await client.GetCacheEntryDownloadURL({key, restoreKeys, version});
   } catch (error) {
     throw safeFailure(serviceURL.hostname, 'metadata', error);
@@ -134,7 +139,7 @@ function safeFailure(host, phase, error) {
   const codes = [error?.cause?.code, error?.code, error?.name].filter(value => typeof value === 'string' && /^[a-z0-9_]{1,40}$/i.test(value));
   const reason = `Cache ${phase} at ${host} failed (${codes.join(',') || 'rejected'}).`;
   console.warn(reason);
-  return Object.assign(new Error(reason), {code: metadataErrorCode(error)});
+  return Object.assign(new Error(reason), {code: metadataErrorCode(error), retryAfterMs: error.retryAfterMs});
 }
 
 // Retain useful provider diagnostics without copying signed URLs, response bodies,
@@ -180,7 +185,11 @@ async function safeRestore(
       if (attempt === 5 || !/^(HTTP_(408|429|5\d\d)|ETIMEDOUT|ECONNRESET|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN)$/.test(code))
         throw error;
       // GitHub meters lookups per minute. Spread throttled jobs across the next window.
-      await delay(code === 'HTTP_429' ? 60_000 + Math.floor(Math.random() * 15_000) : 1000 * 2 ** (attempt - 1));
+      if (code === 'HTTP_429') {
+        const reset = error.retryAfterMs;
+        await delay(Number.isFinite(reset) ? Math.max(1000, reset) + Math.floor(Math.random() * 1000)
+          : 60_000 + Math.floor(Math.random() * 15_000));
+      } else await delay(1000 * 2 ** (attempt - 1));
     }
   }
   if (!response.ok) return undefined;

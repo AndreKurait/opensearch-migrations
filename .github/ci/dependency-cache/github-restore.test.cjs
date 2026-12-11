@@ -248,3 +248,17 @@ test('retries the untyped 429 returned by the GitHub toolkit RPC client', async 
   assert.equal(delays.length, 1);
   assert.ok(delays[0] >= 60_000 && delays[0] < 75_000);
 });
+
+test('retry throttled lookup when the repository cache quota resets', async () => {
+  const delays = [];
+  let attempts = 0;
+  await safeRestore(['member'], 'wanted', [], {
+    download: async () => {
+      if (++attempts === 1) throw Object.assign(new Error('throttled'), {code: 'HTTP_429', retryAfterMs: 5000});
+      return {ok: false};
+    },
+    delay: async ms => delays.push(ms),
+  });
+  assert.equal(delays.length, 1);
+  assert.ok(delays[0] >= 5000 && delays[0] < 6000);
+});
