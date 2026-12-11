@@ -9,14 +9,19 @@ const {githubReceipt, receiptKeys} = require('./cli.cjs');
 
 function warnUnavailable(key, status) {
   const label = key.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-  console.log(`::warning::Dependency sync deferred ${label} because the origin returned HTTP ${status}.`);
+  console.log(`::warning::Dependency sync deferred ${label} because the origin was unavailable (${status}).`);
 }
 
 async function fetchForSync(key, file, fetch = fetchPublic) {
   try { return await fetch(key, file); }
   catch (error) {
-    if (error.status !== 429 && !(error.status >= 500 && error.status <= 599)) throw error;
-    warnUnavailable(key, error.status);
+    const cause = error.cause?.code || error.code;
+    const networkErrors = ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND',
+      'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+      'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET'];
+    if (error.status === 429 || (error.status >= 500 && error.status <= 599)) warnUnavailable(key, `HTTP ${error.status}`);
+    else if (networkErrors.includes(cause) || error.name === 'TimeoutError') warnUnavailable(key, cause || 'timeout');
+    else throw error;
     return undefined;
   }
 }
@@ -51,7 +56,7 @@ async function publish() {
         }
         const data = await fetchForSync(key, source);
         if (data === undefined || (!data && (digest || known?.digest))) {
-          if (data !== undefined) warnUnavailable(key, 404);
+          if (data !== undefined) warnUnavailable(key, 'HTTP 404');
           continue;
         }
         const mutable = isPackageIndex(key) || /^\/v2\/.+\/manifests\/(?!sha256:)/.test(key);
@@ -72,7 +77,7 @@ async function publish() {
         if (await store.restoreObject(entry, file)) return;
         const data = await fetchForSync(entry.key, file);
         if (!data) {
-          if (data !== undefined) warnUnavailable(entry.key, 404);
+          if (data !== undefined) warnUnavailable(entry.key, 'HTTP 404');
           throw Object.assign(new Error('Deferred missing dependency repair'), {deferredOrigin: true});
         }
         if (data?.digest !== entry.digest) throw new Error(`Cannot restore evicted object for ${entry.key}`);
