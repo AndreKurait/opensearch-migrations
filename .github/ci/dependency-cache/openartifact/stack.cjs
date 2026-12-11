@@ -26,7 +26,8 @@ async function docker(args, input) {
     p.once('close', (code) =>
       code === 0
         ? resolve(Buffer.concat(out).toString().trim())
-        : reject(new Error(`docker ${args[0]} failed (${code}): ${Buffer.concat(err).toString().slice(-1500)}`)),
+        : reject(Object.assign(new Error(`docker ${args[0]} failed (${code}): ${Buffer.concat(err).toString().slice(-1500)}`),
+            {code: `DOCKER_${args[0].toUpperCase().replaceAll('-', '_')}_FAILED`})),
     );
     p.stdin.on('error', () => {});
     p.stdin.end(input);
@@ -38,7 +39,7 @@ async function ready(check, description) {
     if (await check().catch(() => false)) return;
     await sleep(500);
   }
-  throw new Error(`${description} readiness timed out`);
+  throw Object.assign(new Error(`${description} readiness timed out`), {code: `${description.toUpperCase()}_READINESS_TIMEOUT`});
 }
 
 function validateRows(snapshot) {

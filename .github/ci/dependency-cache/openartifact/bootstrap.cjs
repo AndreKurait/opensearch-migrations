@@ -22,7 +22,7 @@ async function serviceImages(mode) {
   if (await cache.restoreCache([dir], key)) {
     await exec('docker', ['load', '--input', archive]);
   } else {
-    if (process.env.CI_DEPENDENCY_STRICT_READ === '1') throw new Error(`Missing service image cache ${key}`);
+    if (process.env.CI_DEPENDENCY_STRICT_READ === '1') throw Object.assign(new Error(`Missing service image cache ${key}`), {code: 'SERVICE_IMAGE_CACHE_MISS'});
     for (const [name, image] of Object.entries(images)) {
       await exec('docker', ['pull', image.pin]);
       const result = await exec('docker', ['image', 'inspect', '--format', '{{.Id}}', image.pin]);
