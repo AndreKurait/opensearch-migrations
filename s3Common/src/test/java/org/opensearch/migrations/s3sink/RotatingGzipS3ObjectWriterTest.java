@@ -98,11 +98,12 @@ class RotatingGzipS3ObjectWriterTest {
         try (var w = writer(capturing(captured), RotationPolicy.ofBytes(1 << 20), 1)) {
             w.write(rec("a"));
             w.write(rec("b"));
+            w.write(rec("café"));
             w.flush().get(2, TimeUnit.SECONDS);
         }
         assertEquals(1, captured.size());
         assertEquals("p/obj-0.gz", captured.get(0).key());
-        assertEquals("a\nb\n", decode(captured.get(0).data()));
+        assertEquals("a\nb\ncafé\n", decode(captured.get(0).data()));
     }
 
     @Test
