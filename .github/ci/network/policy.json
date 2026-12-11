@@ -559,7 +559,8 @@
         "ubuntu",
         "package",
         "oci",
-        "kubernetes"
+        "kubernetes",
+        "es-build-packages"
       ],
       "nativePrivileges": false
     },
