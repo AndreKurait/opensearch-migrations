@@ -582,7 +582,13 @@ jobs:
         id: gradle_tests
         run: |
           MAX_WORKERS=$(( $(nproc) - 1 ))
-          ./gradlew allTests mergeJacocoReports \
+          cache_http_args=()
+          if [[ -n "${CI_GRADLE_BUILD_CACHE_URL:-}" ]]; then
+            # One timed-out GET disables Gradle's remote cache for the rest of the build.
+            # Allow GitHub's rate-limit backoff to finish on the job-local broker.
+            cache_http_args+=(-Dorg.gradle.internal.http.socketTimeout=180000)
+          fi
+          ./gradlew allTests mergeJacocoReports "${cache_http_args[@]}" \
           --max-workers $MAX_WORKERS \
           -Dtest.striping.total=${{ inputs.verify-s3-stripe && 30 || strategy.job-total }} \
           -Dtest.striping.index=${{ matrix.index }} \
