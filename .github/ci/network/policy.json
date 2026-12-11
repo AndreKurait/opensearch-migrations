@@ -560,7 +560,8 @@
         "package",
         "oci",
         "kubernetes",
-        "es-build-packages"
+        "es-build-packages",
+        "providers"
       ],
       "nativePrivileges": false
     },
