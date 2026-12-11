@@ -16,7 +16,9 @@ runs:
       if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true'
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
       env:
-        TOOLKIT_NAME: toolkit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
+        # The protected publisher stores npm source archives on Linux X64.
+        # npm ci checks their lockfile integrity and installs for the consuming runner.
+        TOOLKIT_NAME: toolkit-Linux-X64-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
       with:
         script: |
           const repo = context.repo;
