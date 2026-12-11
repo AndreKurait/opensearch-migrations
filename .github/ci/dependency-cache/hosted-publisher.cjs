@@ -42,6 +42,7 @@ async function publish() {
     const entries = new Map((previous?.entries || []).map(row => [row.key, row]));
     const inventory = await github.inventoryBlobs(token, await require('./github-restore.cjs').cacheVersionCalculator());
     const source = path.join(dir, 'download');
+    let receiptDeferred = false;
     for (const receipt of env.CI_CACHE_RECEIPT_KEY ? receiptKeys(env.CI_CACHE_RECEIPT_KEY) : []) {
       for (const observation of await githubReceipt(receipt)) {
         const {key, digest} = observation;
@@ -53,6 +54,7 @@ async function publish() {
         }
         const data = await fetchForSync(key, source);
         if (data === undefined || (!data && (digest || known?.digest))) {
+          receiptDeferred = true;
           if (data !== undefined) warnUnavailable(key, 'HTTP 404');
           continue;
         }
@@ -83,9 +85,11 @@ async function publish() {
       deferredRepair = true;
     });
     if (deferredRepair) {
+      if (env.GITHUB_ENV) await fs.appendFile(env.GITHUB_ENV, 'CI_RECEIPT_DEFERRED=true\n');
       console.log('Catalog publication deferred. The previous generation remains available.');
       return;
     }
+    if (receiptDeferred && env.GITHUB_ENV) await fs.appendFile(env.GITHUB_ENV, 'CI_RECEIPT_DEFERRED=true\n');
     console.log(`Published ${result.entries} paths and ${result.blobs} cache blobs (individual objects and Maven packs) on GitHub Actions.`);
   } finally {
     await previous?.close();

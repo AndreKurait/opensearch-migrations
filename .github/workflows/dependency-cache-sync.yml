@@ -100,6 +100,8 @@ jobs:
     concurrency:
       group: migrations-main-dependency-cache-publish-queued
       queue: max
+    outputs:
+      receipt_complete: ${{ steps.receipt.outputs.complete }}
     cache-mode: write
     permissions: {actions: read, contents: read}
     runs-on: ubuntu-24.04
@@ -131,6 +133,10 @@ jobs:
         uses: ./.github/actions/dependency-cache
         with: {mode: publish, catalog-token: '${{ github.token }}'}
         env: {CI_CACHE_RECEIPT_KEY: '${{ inputs.receipt }}', CI_TRIAL_CATALOG: '${{ inputs.trialCatalog }}'}
+      - name: Check whether every receipt observation was processed
+        id: receipt
+        run: |
+          if [[ "${CI_RECEIPT_DEFERRED:-false}" != true ]]; then echo "complete=true" >> "$GITHUB_OUTPUT"; fi
       - name: Publish Gradle task inventory for fresh runners
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         continue-on-error: true
@@ -149,7 +155,7 @@ jobs:
       sha: ${{ github.sha }}
   acknowledge:
     needs: sync
-    if: needs.sync.result == 'success' && github.ref == 'refs/heads/main' && inputs.receipt != ''
+    if: needs.sync.result == 'success' && needs.sync.outputs.receipt_complete == 'true' && github.ref == 'refs/heads/main' && inputs.receipt != ''
     runs-on: ubuntu-24.04
     permissions: {actions: write}
     steps:
