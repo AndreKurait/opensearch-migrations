@@ -584,7 +584,7 @@ jobs:
           MAX_WORKERS=$(( $(nproc) - 1 ))
           ./gradlew allTests mergeJacocoReports \
           --max-workers $MAX_WORKERS \
-          -Dtest.striping.total=${{ strategy.job-total }} \
+          -Dtest.striping.total=${{ inputs.verify-s3-stripe && 30 || strategy.job-total }} \
           -Dtest.striping.index=${{ matrix.index }} \
           -x spotlessCheck --stacktrace --continue
         env:
