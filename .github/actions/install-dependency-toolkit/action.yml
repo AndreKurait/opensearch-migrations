@@ -11,13 +11,45 @@ runs:
         key: dependency-toolkit-npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
         fail-on-cache-miss: false
 
-    - name: Back off before retrying a strict toolkit restore
+    - name: Find verified toolkit archives from the main protocol workflow
+      id: toolkit-artifact
       if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        TOOLKIT_NAME: toolkit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
+      with:
+        script: |
+          const repo = context.repo;
+          const {data} = await github.rest.actions.listArtifactsForRepo({...repo, name: process.env.TOOLKIT_NAME, per_page: 100});
+          for (const artifact of data.artifacts) {
+            if (artifact.expired || artifact.workflow_run?.head_branch !== 'main') continue;
+            const {data: run} = await github.rest.actions.getWorkflowRun({...repo, run_id: artifact.workflow_run.id});
+            if (run.event === 'workflow_dispatch' && run.head_branch === 'main' &&
+                run.head_repository?.full_name === `${repo.owner}/${repo.repo}` &&
+                run.path === '.github/workflows/dependency-cache-check.yml') {
+              core.setOutput('id', artifact.id);
+              core.setOutput('run', run.id);
+              break;
+            }
+          }
+
+    - name: Restore toolkit archives from the main workflow artifact
+      if: steps.toolkit-artifact.outputs.id != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.toolkit-artifact.outputs.run }}
+        artifact-ids: ${{ steps.toolkit-artifact.outputs.id }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/dependency-toolkit-npm/_cacache
+
+    - name: Back off before retrying a strict toolkit restore
+      if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true' && steps.toolkit-artifact.outputs.id == ''
       shell: bash
       run: sleep "$((60 + RANDOM % 30))"
 
     - name: Retry strict toolkit restore from GitHub Actions
-      if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true'
+      if: env.CI_DEPENDENCY_STRICT_READ == '1' && steps.toolkit-cache.outputs.cache-hit != 'true' && steps.toolkit-artifact.outputs.id == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
       with:
         path: ${{ runner.temp }}/dependency-toolkit-npm/_cacache

@@ -156,6 +156,14 @@ jobs:
       - *checkout_tools
       - *checkout_candidate
       - *install_tools
+      - name: Publish the main toolkit fallback archive
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: toolkit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/dependency-cache/package-lock.json') }}
+          path: ${{ runner.temp }}/dependency-toolkit-npm/_cacache
+          if-no-files-found: error
+          retention-days: 90
       - *dependency_broker
       - *protocol_smoke
       - *native_storage_check
