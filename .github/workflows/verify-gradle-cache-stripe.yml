@@ -1,0 +1,16 @@
+name: Verify Gradle cache on full stripe 20
+on: workflow_dispatch
+permissions: {contents: read, actions: read}
+cache-mode: read
+jobs:
+  warm:
+    if: github.repository == 'AndreKurait/opensearch-migrations' && github.ref == 'refs/heads/main'
+    cache-mode: write
+    uses: ./.github/workflows/ci-jobs.yml
+    with: {verify-s3-stripe: true}
+    permissions: {contents: read, actions: read, packages: read, security-events: write}
+  replay:
+    if: github.repository == 'AndreKurait/opensearch-migrations' && github.ref != 'refs/heads/main'
+    uses: ./.github/workflows/ci-jobs.yml
+    with: {verify-s3-stripe: true, cache-only: true}
+    permissions: {contents: read, actions: read, packages: read, security-events: write}
